@@ -1,0 +1,1143 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createEmptyWorkspace, createSeedWorkspace, getDefaultPreferences } from '../data/seedData';
+import { createActiveRepository } from '../repositories/RepositoryManager';
+import { loadAISettings, saveAISettings } from '../services/ai/AIService';
+import { playGentleChime, triggerBrowserNotification } from '../services/notifications';
+import type { AISettings, ProposedTaskAction } from '../types/ai';
+import type {
+  ActiveNavView,
+  AppNotification,
+  FocusSession,
+  Goal,
+  Habit,
+  Label,
+  Priority,
+  Project,
+  SavedFilter,
+  Section,
+  Task,
+  TaskStatus,
+  TimeBlock,
+  UserPreferences,
+} from '../types/domain';
+import type { ExportBundle, IDataRepository, WorkspaceSnapshot } from '../types/storage';
+import { createId } from '../utils/cn';
+import { toLocalDateKey } from '../utils/dates';
+import { getNextOccurrence } from '../utils/recurrence';
+
+interface ToastMessage {
+  id: string;
+  message: string;
+  canUndo?: boolean;
+}
+
+interface HistorySnapshot {
+  tasks: Task[];
+  projects: Project[];
+  timeBlocks: TimeBlock[];
+}
+
+interface AppContextValue {
+  loading: boolean;
+  repo: IDataRepository | null;
+  snapshot: WorkspaceSnapshot;
+  aiSettings: AISettings;
+  activeNav: ActiveNavView;
+  selectedTaskId: string | null;
+  selectedTaskIds: string[];
+  searchQuery: string;
+  toasts: ToastMessage[];
+  canUndo: boolean;
+  canRedo: boolean;
+
+  setActiveNav: (view: ActiveNavView) => void;
+  setSelectedTaskId: (id: string | null) => void;
+  setSearchQuery: (q: string) => void;
+  toggleTaskSelection: (id: string) => void;
+  clearTaskSelection: () => void;
+  selectAllTasks: (ids: string[]) => void;
+
+  updateAISettings: (next: AISettings) => void;
+  updatePreferences: (patch: Partial<UserPreferences>) => Promise<void>;
+  switchRepository: () => Promise<void>;
+
+  createTask: (partial: Partial<Task> & { title: string }) => Promise<Task>;
+  updateTask: (id: string, patch: Partial<Task>) => Promise<void>;
+  toggleTaskDone: (id: string) => Promise<void>;
+  deleteTask: (id: string) => Promise<void>;
+  reorderTasks: (updated: Task[]) => Promise<void>;
+  bulkUpdateTasks: (ids: string[], patch: Partial<Task>) => Promise<void>;
+  bulkDeleteTasks: (ids: string[]) => Promise<void>;
+
+  createProject: (partial: Partial<Project> & { name: string }) => Promise<Project>;
+  updateProject: (id: string, patch: Partial<Project>) => Promise<void>;
+  deleteProject: (id: string) => Promise<void>;
+
+  createSection: (projectId: string, name: string) => Promise<Section>;
+  deleteSection: (id: string) => Promise<void>;
+
+  createLabel: (name: string, color: string) => Promise<Label>;
+  deleteLabel: (id: string) => Promise<void>;
+
+  createSavedFilter: (filter: Omit<SavedFilter, 'id'>) => Promise<SavedFilter>;
+  deleteSavedFilter: (id: string) => Promise<void>;
+
+  createTimeBlock: (block: Omit<TimeBlock, 'id' | 'createdAt'>) => Promise<TimeBlock>;
+  updateTimeBlock: (id: string, patch: Partial<TimeBlock>) => Promise<void>;
+  deleteTimeBlock: (id: string) => Promise<void>;
+  applyTimeBlocksBatch: (blocks: Array<Omit<TimeBlock, 'id' | 'createdAt'>>) => Promise<void>;
+
+  createHabit: (habit: Omit<Habit, 'id' | 'createdAt' | 'completions'>) => Promise<Habit>;
+  toggleHabitDate: (id: string, dateKey: string) => Promise<void>;
+  deleteHabit: (id: string) => Promise<void>;
+
+  createGoal: (goal: Omit<Goal, 'id' | 'createdAt'>) => Promise<Goal>;
+  updateGoal: (id: string, patch: Partial<Goal>) => Promise<void>;
+  deleteGoal: (id: string) => Promise<void>;
+
+  recordFocusSession: (session: Omit<FocusSession, 'id'>) => Promise<void>;
+  addNotification: (notif: Omit<AppNotification, 'id' | 'createdAt' | 'read'>) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
+  deleteNotification: (id: string) => Promise<void>;
+
+  applyProposedAction: (action: ProposedTaskAction) => Promise<void>;
+
+  undo: () => Promise<void>;
+  redo: () => Promise<void>;
+  pushToast: (message: string, canUndo?: boolean) => void;
+  dismissToast: (id: string) => void;
+
+  loadSampleData: () => Promise<void>;
+  completeOnboarding: (withSampleData: boolean) => Promise<void>;
+  exportWorkspace: () => Promise<ExportBundle>;
+  importWorkspace: (bundle: ExportBundle, mode: 'replace' | 'merge') => Promise<void>;
+  resetWorkspace: () => Promise<void>;
+}
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+function parseNavFromHash(): ActiveNavView {
+  const hash = window.location.hash.replace(/^#\/?/, '');
+  if (!hash || hash === 'today') return { kind: 'today' };
+  if (hash === 'inbox') return { kind: 'inbox' };
+  if (hash === 'upcoming') return { kind: 'upcoming' };
+  if (hash === 'planner/weekly') return { kind: 'planner', mode: 'weekly' };
+  if (hash === 'planner' || hash === 'planner/daily') return { kind: 'planner', mode: 'daily' };
+  if (hash === 'calendar') return { kind: 'calendar' };
+  if (hash === 'habits') return { kind: 'habits' };
+  if (hash === 'goals') return { kind: 'goals' };
+  if (hash === 'focus') return { kind: 'focus' };
+  if (hash === 'analytics') return { kind: 'analytics' };
+  if (hash === 'settings') return { kind: 'settings' };
+  if (hash.startsWith('project/')) return { kind: 'project', projectId: hash.slice(8) };
+  if (hash.startsWith('filter/')) return { kind: 'filter', filterId: hash.slice(7) };
+  if (hash.startsWith('tag/')) return { kind: 'tag', tag: decodeURIComponent(hash.slice(4)) };
+  return { kind: 'today' };
+}
+
+function navToHash(view: ActiveNavView): string {
+  switch (view.kind) {
+    case 'today': return '#/today';
+    case 'inbox': return '#/inbox';
+    case 'upcoming': return '#/upcoming';
+    case 'planner': return `#/planner/${view.mode}`;
+    case 'calendar': return '#/calendar';
+    case 'habits': return '#/habits';
+    case 'goals': return '#/goals';
+    case 'focus': return '#/focus';
+    case 'analytics': return '#/analytics';
+    case 'settings': return '#/settings';
+    case 'project': return `#/project/${view.projectId}`;
+    case 'filter': return `#/filter/${view.filterId}`;
+    case 'tag': return `#/tag/${encodeURIComponent(view.tag)}`;
+  }
+}
+
+export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [loading, setLoading] = useState(true);
+  const [repo, setRepo] = useState<IDataRepository | null>(null);
+  const [snapshot, setSnapshot] = useState<WorkspaceSnapshot>(createEmptyWorkspace);
+  const [aiSettings, setAISettings] = useState<AISettings>(loadAISettings);
+  const [activeNav, setActiveNavState] = useState<ActiveNavView>(() => parseNavFromHash());
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const undoStack = useRef<HistorySnapshot[]>([]);
+  const redoStack = useRef<HistorySnapshot[]>([]);
+  const [historyVersion, setHistoryVersion] = useState(0);
+  const firedRemindersRef = useRef<Set<string>>(new Set());
+
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
+
+  const pushToast = useCallback((message: string, canUndo = false) => {
+    const id = createId();
+    setToasts((prev) => [...prev.slice(-3), { id, message, canUndo }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const recordHistory = useCallback(() => {
+    const cur = snapshotRef.current;
+    undoStack.current.push({
+      tasks: structuredClone(cur.tasks),
+      projects: structuredClone(cur.projects),
+      timeBlocks: structuredClone(cur.timeBlocks),
+    });
+    if (undoStack.current.length > 35) undoStack.current.shift();
+    redoStack.current = [];
+    setHistoryVersion((v) => v + 1);
+  }, []);
+
+  const setActiveNav = useCallback((view: ActiveNavView) => {
+    setActiveNavState(view);
+    const nextHash = navToHash(view);
+    if (window.location.hash !== nextHash) {
+      window.location.hash = nextHash;
+    }
+  }, []);
+
+  useEffect(() => {
+    const onHash = () => setActiveNavState(parseNavFromHash());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  const bootRepository = useCallback(async () => {
+    setLoading(true);
+    try {
+      const activeRepo = await createActiveRepository();
+      const loaded = await activeRepo.loadSnapshot();
+      setRepo(activeRepo);
+      setSnapshot(loaded);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    bootRepository();
+  }, [bootRepository]);
+
+  // Apply theme, density, font size & accent CSS variables to documentElement
+  useEffect(() => {
+    const prefs = snapshot.preferences;
+    const root = document.documentElement;
+    const media = window.matchMedia?.('(prefers-color-scheme: dark)');
+
+    const applyMode = () => {
+      const isDark =
+        prefs.themeMode === 'dark' || (prefs.themeMode === 'system' && Boolean(media?.matches));
+      root.classList.toggle('dark', isDark);
+    };
+    applyMode();
+
+    root.setAttribute('data-color-theme', prefs.colorTheme);
+    root.setAttribute('data-density', prefs.density);
+    root.setAttribute('data-font-size', prefs.fontSize);
+    root.classList.toggle('reduced-motion', prefs.reducedMotion);
+
+    if (prefs.colorTheme === 'custom' && prefs.customAccent) {
+      root.style.setProperty('--accent', prefs.customAccent);
+      root.style.setProperty('--accent-hover', prefs.customAccent);
+      root.style.setProperty('--accent-soft', `${prefs.customAccent}22`);
+    } else {
+      root.style.removeProperty('--accent');
+      root.style.removeProperty('--accent-hover');
+      root.style.removeProperty('--accent-soft');
+    }
+
+    media?.addEventListener?.('change', applyMode);
+    return () => media?.removeEventListener?.('change', applyMode);
+  }, [snapshot.preferences]);
+
+  // Background reminder checker (every 30s)
+  useEffect(() => {
+    if (!repo) return;
+    const checkReminders = () => {
+      const now = new Date();
+      const today = toLocalDateKey(now);
+      const curMin = now.getHours() * 60 + now.getMinutes();
+
+      for (const task of snapshotRef.current.tasks) {
+        if (task.status === 'done' || !task.dueDate || !task.dueTime) continue;
+        if (task.dueDate !== today) continue;
+        const [h, m] = task.dueTime.split(':').map(Number);
+        const dueMin = (h || 0) * 60 + (m || 0);
+        const offset = task.reminderMinutesBefore ?? 15;
+        const triggerMin = dueMin - offset;
+        const key = `${task.id}-${today}-${task.dueTime}`;
+        if (curMin >= triggerMin && curMin <= dueMin + 2 && !firedRemindersRef.current.has(key)) {
+          firedRemindersRef.current.add(key);
+          const notif: AppNotification = {
+            id: createId(),
+            title: `Upcoming Task: ${task.title}`,
+            message: `Scheduled at ${task.dueTime} (${offset === 0 ? 'now' : `in ~${Math.max(0, dueMin - curMin)}m`})`,
+            type: 'reminder',
+            taskId: task.id,
+            read: false,
+            createdAt: new Date().toISOString(),
+          };
+          setSnapshot((prev) => ({
+            ...prev,
+            notifications: [notif, ...prev.notifications],
+          }));
+          void repo.saveNotification(notif);
+          if (snapshotRef.current.preferences.notificationsEnabled) {
+            void triggerBrowserNotification(notif.title, notif.message);
+            playGentleChime();
+          }
+        }
+      }
+    };
+
+    checkReminders();
+    const id = window.setInterval(checkReminders, 30000);
+    return () => window.clearInterval(id);
+  }, [repo]);
+
+  const updateAISettings = useCallback((next: AISettings) => {
+    setAISettings(next);
+    saveAISettings(next);
+  }, []);
+
+  const updatePreferences = useCallback(
+    async (patch: Partial<UserPreferences>) => {
+      const next = { ...snapshotRef.current.preferences, ...patch };
+      setSnapshot((prev) => ({ ...prev, preferences: next }));
+      if (repo) await repo.savePreferences(next);
+    },
+    [repo]
+  );
+
+  const createTask = useCallback(
+    async (partial: Partial<Task> & { title: string }): Promise<Task> => {
+      recordHistory();
+      const nowIso = new Date().toISOString();
+      const task: Task = {
+        id: partial.id ?? createId(),
+        title: partial.title.trim(),
+        description: partial.description ?? '',
+        priority: (partial.priority ?? 4) as Priority,
+        status: partial.status ?? 'todo',
+        projectId: partial.projectId ?? 'inbox',
+        sectionId: partial.sectionId ?? null,
+        tags: partial.tags ?? [],
+        startDate: partial.startDate ?? null,
+        dueDate: partial.dueDate ?? null,
+        dueTime: partial.dueTime ?? null,
+        deadline: partial.deadline ?? null,
+        estimatedMinutes: partial.estimatedMinutes ?? 30,
+        energyLevel: partial.energyLevel ?? 'medium',
+        recurrence: partial.recurrence ?? null,
+        subtasks: partial.subtasks ?? [],
+        attachments: partial.attachments ?? [],
+        isPinned: partial.isPinned ?? false,
+        isFavorite: partial.isFavorite ?? false,
+        order: partial.order ?? snapshotRef.current.tasks.length,
+        postponeCount: partial.postponeCount ?? 0,
+        reminderMinutesBefore: partial.reminderMinutesBefore ?? 15,
+        completedAt: partial.completedAt ?? null,
+        createdAt: partial.createdAt ?? nowIso,
+        updatedAt: nowIso,
+      };
+      setSnapshot((prev) => ({ ...prev, tasks: [task, ...prev.tasks] }));
+      if (repo) await repo.saveTask(task);
+      return task;
+    },
+    [recordHistory, repo]
+  );
+
+  const updateTask = useCallback(
+    async (id: string, patch: Partial<Task>) => {
+      const existing = snapshotRef.current.tasks.find((t) => t.id === id);
+      if (!existing) return;
+      recordHistory();
+
+      let postponeDelta = 0;
+      if (patch.dueDate && existing.dueDate && patch.dueDate > existing.dueDate) {
+        postponeDelta = 1;
+      }
+
+      const updated: Task = {
+        ...existing,
+        ...patch,
+        postponeCount: patch.postponeCount ?? existing.postponeCount + postponeDelta,
+        updatedAt: new Date().toISOString(),
+      };
+      setSnapshot((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) => (t.id === id ? updated : t)),
+      }));
+      if (repo) await repo.saveTask(updated);
+    },
+    [recordHistory, repo]
+  );
+
+  const toggleTaskDone = useCallback(
+    async (id: string) => {
+      const existing = snapshotRef.current.tasks.find((t) => t.id === id);
+      if (!existing) return;
+      recordHistory();
+
+      const nowIso = new Date().toISOString();
+      const isCompleting = existing.status !== 'done';
+
+      const updated: Task = {
+        ...existing,
+        status: isCompleting ? 'done' : 'todo',
+        completedAt: isCompleting ? nowIso : null,
+        updatedAt: nowIso,
+      };
+
+      const nextTasksToAdd: Task[] = [];
+      if (isCompleting && existing.recurrence) {
+        const anchor = existing.dueDate || toLocalDateKey();
+        const nextDue = getNextOccurrence(anchor, existing.recurrence);
+        if (nextDue) {
+          nextTasksToAdd.push({
+            ...existing,
+            id: createId(),
+            status: 'todo',
+            dueDate: nextDue,
+            completedAt: null,
+            postponeCount: 0,
+            subtasks: existing.subtasks.map((s) => ({ ...s, completed: false })),
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+        }
+      }
+
+      setSnapshot((prev) => ({
+        ...prev,
+        tasks: [
+          ...nextTasksToAdd,
+          ...prev.tasks.map((t) => (t.id === id ? updated : t)),
+        ],
+      }));
+
+      if (repo) {
+        await repo.saveTask(updated);
+        for (const nt of nextTasksToAdd) {
+          await repo.saveTask(nt);
+        }
+      }
+
+      if (isCompleting) {
+        pushToast(
+          nextTasksToAdd.length
+            ? `Completed "${existing.title}" — next occurrence scheduled for ${nextTasksToAdd[0].dueDate}`
+            : `Completed "${existing.title}"`,
+          true
+        );
+      }
+    },
+    [pushToast, recordHistory, repo]
+  );
+
+  const deleteTask = useCallback(
+    async (id: string) => {
+      const existing = snapshotRef.current.tasks.find((t) => t.id === id);
+      if (!existing) return;
+      recordHistory();
+      setSnapshot((prev) => ({
+        ...prev,
+        tasks: prev.tasks.filter((t) => t.id !== id),
+      }));
+      if (selectedTaskId === id) setSelectedTaskId(null);
+      setSelectedTaskIds((prev) => prev.filter((x) => x !== id));
+      if (repo) await repo.deleteTask(id);
+      pushToast(`Deleted "${existing.title}"`, true);
+    },
+    [pushToast, recordHistory, repo, selectedTaskId]
+  );
+
+  const reorderTasks = useCallback(
+    async (updated: Task[]) => {
+      recordHistory();
+      const map = new Map(updated.map((t) => [t.id, t]));
+      setSnapshot((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) => map.get(t.id) ?? t),
+      }));
+      if (repo) await repo.saveTasksBatch(updated);
+    },
+    [recordHistory, repo]
+  );
+
+  const bulkUpdateTasks = useCallback(
+    async (ids: string[], patch: Partial<Task>) => {
+      if (!ids.length) return;
+      recordHistory();
+      const idSet = new Set(ids);
+      const nowIso = new Date().toISOString();
+      const changed: Task[] = [];
+
+      setSnapshot((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) => {
+          if (!idSet.has(t.id)) return t;
+          const next: Task = {
+            ...t,
+            ...patch,
+            completedAt:
+              patch.status === 'done'
+                ? nowIso
+                : patch.status
+                ? null
+                : t.completedAt,
+            updatedAt: nowIso,
+          };
+          changed.push(next);
+          return next;
+        }),
+      }));
+
+      if (repo) await repo.saveTasksBatch(changed);
+      pushToast(`Updated ${ids.length} task(s)`, true);
+    },
+    [pushToast, recordHistory, repo]
+  );
+
+  const bulkDeleteTasks = useCallback(
+    async (ids: string[]) => {
+      if (!ids.length) return;
+      recordHistory();
+      const idSet = new Set(ids);
+      setSnapshot((prev) => ({
+        ...prev,
+        tasks: prev.tasks.filter((t) => !idSet.has(t.id)),
+      }));
+      setSelectedTaskIds([]);
+      if (repo) {
+        for (const id of ids) await repo.deleteTask(id);
+      }
+      pushToast(`Deleted ${ids.length} task(s)`, true);
+    },
+    [pushToast, recordHistory, repo]
+  );
+
+  const createProject = useCallback(
+    async (partial: Partial<Project> & { name: string }) => {
+      const proj: Project = {
+        id: partial.id ?? createId(),
+        name: partial.name.trim(),
+        color: partial.color ?? '#4f46e5',
+        icon: partial.icon ?? (partial.isFolder ? 'folder' : 'hash'),
+        parentId: partial.parentId ?? null,
+        isFolder: partial.isFolder ?? false,
+        isFavorite: partial.isFavorite ?? false,
+        viewMode: partial.viewMode ?? 'list',
+        order: partial.order ?? snapshotRef.current.projects.length,
+        createdAt: new Date().toISOString(),
+      };
+      setSnapshot((prev) => ({ ...prev, projects: [...prev.projects, proj] }));
+      if (repo) await repo.saveProject(proj);
+      return proj;
+    },
+    [repo]
+  );
+
+  const updateProject = useCallback(
+    async (id: string, patch: Partial<Project>) => {
+      const existing = snapshotRef.current.projects.find((p) => p.id === id);
+      if (!existing) return;
+      const updated = { ...existing, ...patch };
+      setSnapshot((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) => (p.id === id ? updated : p)),
+      }));
+      if (repo) await repo.saveProject(updated);
+    },
+    [repo]
+  );
+
+  const deleteProject = useCallback(
+    async (id: string) => {
+      setSnapshot((prev) => ({
+        ...prev,
+        projects: prev.projects.filter((p) => p.id !== id),
+        tasks: prev.tasks.map((t) => (t.projectId === id ? { ...t, projectId: 'inbox' } : t)),
+      }));
+      if (repo) await repo.deleteProject(id);
+    },
+    [repo]
+  );
+
+  const createSection = useCallback(
+    async (projectId: string, name: string) => {
+      const sec: Section = {
+        id: createId(),
+        projectId,
+        name: name.trim(),
+        order: snapshotRef.current.sections.filter((s) => s.projectId === projectId).length,
+      };
+      setSnapshot((prev) => ({ ...prev, sections: [...prev.sections, sec] }));
+      if (repo) await repo.saveSection(sec);
+      return sec;
+    },
+    [repo]
+  );
+
+  const deleteSection = useCallback(
+    async (id: string) => {
+      setSnapshot((prev) => ({
+        ...prev,
+        sections: prev.sections.filter((s) => s.id !== id),
+        tasks: prev.tasks.map((t) => (t.sectionId === id ? { ...t, sectionId: null } : t)),
+      }));
+      if (repo) await repo.deleteSection(id);
+    },
+    [repo]
+  );
+
+  const createLabel = useCallback(
+    async (name: string, color: string) => {
+      const label: Label = { id: createId(), name: name.trim().toLowerCase(), color };
+      setSnapshot((prev) => ({ ...prev, labels: [...prev.labels, label] }));
+      if (repo) await repo.saveLabel(label);
+      return label;
+    },
+    [repo]
+  );
+
+  const deleteLabel = useCallback(
+    async (id: string) => {
+      setSnapshot((prev) => ({ ...prev, labels: prev.labels.filter((l) => l.id !== id) }));
+      if (repo) await repo.deleteLabel(id);
+    },
+    [repo]
+  );
+
+  const createSavedFilter = useCallback(
+    async (filter: Omit<SavedFilter, 'id'>) => {
+      const saved: SavedFilter = { id: createId(), ...filter };
+      setSnapshot((prev) => ({ ...prev, savedFilters: [...prev.savedFilters, saved] }));
+      if (repo) await repo.saveFilter(saved);
+      return saved;
+    },
+    [repo]
+  );
+
+  const deleteSavedFilter = useCallback(
+    async (id: string) => {
+      setSnapshot((prev) => ({
+        ...prev,
+        savedFilters: prev.savedFilters.filter((f) => f.id !== id),
+      }));
+      if (repo) await repo.deleteFilter(id);
+    },
+    [repo]
+  );
+
+  const createTimeBlock = useCallback(
+    async (block: Omit<TimeBlock, 'id' | 'createdAt'>) => {
+      recordHistory();
+      const created: TimeBlock = {
+        id: createId(),
+        ...block,
+        createdAt: new Date().toISOString(),
+      };
+      setSnapshot((prev) => ({ ...prev, timeBlocks: [...prev.timeBlocks, created] }));
+      if (repo) await repo.saveTimeBlock(created);
+      return created;
+    },
+    [recordHistory, repo]
+  );
+
+  const updateTimeBlock = useCallback(
+    async (id: string, patch: Partial<TimeBlock>) => {
+      const existing = snapshotRef.current.timeBlocks.find((b) => b.id === id);
+      if (!existing) return;
+      const updated = { ...existing, ...patch };
+      setSnapshot((prev) => ({
+        ...prev,
+        timeBlocks: prev.timeBlocks.map((b) => (b.id === id ? updated : b)),
+      }));
+      if (repo) await repo.saveTimeBlock(updated);
+    },
+    [repo]
+  );
+
+  const deleteTimeBlock = useCallback(
+    async (id: string) => {
+      recordHistory();
+      setSnapshot((prev) => ({
+        ...prev,
+        timeBlocks: prev.timeBlocks.filter((b) => b.id !== id),
+      }));
+      if (repo) await repo.deleteTimeBlock(id);
+    },
+    [recordHistory, repo]
+  );
+
+  const applyTimeBlocksBatch = useCallback(
+    async (blocks: Array<Omit<TimeBlock, 'id' | 'createdAt'>>) => {
+      recordHistory();
+      const nowIso = new Date().toISOString();
+      const created: TimeBlock[] = blocks.map((b) => ({
+        id: createId(),
+        ...b,
+        createdAt: nowIso,
+      }));
+      setSnapshot((prev) => ({ ...prev, timeBlocks: [...prev.timeBlocks, ...created] }));
+      if (repo) await repo.saveTimeBlocksBatch(created);
+      pushToast(`Scheduled ${created.length} time block(s)`, true);
+    },
+    [pushToast, recordHistory, repo]
+  );
+
+  const createHabit = useCallback(
+    async (habit: Omit<Habit, 'id' | 'createdAt' | 'completions'>) => {
+      const created: Habit = {
+        id: createId(),
+        ...habit,
+        completions: {},
+        createdAt: new Date().toISOString(),
+      };
+      setSnapshot((prev) => ({ ...prev, habits: [...prev.habits, created] }));
+      if (repo) await repo.saveHabit(created);
+      return created;
+    },
+    [repo]
+  );
+
+  const toggleHabitDate = useCallback(
+    async (id: string, dateKey: string) => {
+      const existing = snapshotRef.current.habits.find((h) => h.id === id);
+      if (!existing) return;
+      const nextCompletions = { ...existing.completions };
+      if (nextCompletions[dateKey]) {
+        delete nextCompletions[dateKey];
+      } else {
+        nextCompletions[dateKey] = true;
+      }
+      const updated = { ...existing, completions: nextCompletions };
+      setSnapshot((prev) => ({
+        ...prev,
+        habits: prev.habits.map((h) => (h.id === id ? updated : h)),
+      }));
+      if (repo) await repo.saveHabit(updated);
+    },
+    [repo]
+  );
+
+  const deleteHabit = useCallback(
+    async (id: string) => {
+      setSnapshot((prev) => ({ ...prev, habits: prev.habits.filter((h) => h.id !== id) }));
+      if (repo) await repo.deleteHabit(id);
+    },
+    [repo]
+  );
+
+  const createGoal = useCallback(
+    async (goal: Omit<Goal, 'id' | 'createdAt'>) => {
+      const created: Goal = {
+        id: createId(),
+        ...goal,
+        createdAt: new Date().toISOString(),
+      };
+      setSnapshot((prev) => ({ ...prev, goals: [...prev.goals, created] }));
+      if (repo) await repo.saveGoal(created);
+      return created;
+    },
+    [repo]
+  );
+
+  const updateGoal = useCallback(
+    async (id: string, patch: Partial<Goal>) => {
+      const existing = snapshotRef.current.goals.find((g) => g.id === id);
+      if (!existing) return;
+      const updated = { ...existing, ...patch };
+      setSnapshot((prev) => ({
+        ...prev,
+        goals: prev.goals.map((g) => (g.id === id ? updated : g)),
+      }));
+      if (repo) await repo.saveGoal(updated);
+    },
+    [repo]
+  );
+
+  const deleteGoal = useCallback(
+    async (id: string) => {
+      setSnapshot((prev) => ({ ...prev, goals: prev.goals.filter((g) => g.id !== id) }));
+      if (repo) await repo.deleteGoal(id);
+    },
+    [repo]
+  );
+
+  const recordFocusSession = useCallback(
+    async (session: Omit<FocusSession, 'id'>) => {
+      const created: FocusSession = { id: createId(), ...session };
+      setSnapshot((prev) => ({ ...prev, focusSessions: [...prev.focusSessions, created] }));
+      if (repo) await repo.saveFocusSession(created);
+    },
+    [repo]
+  );
+
+  const addNotification = useCallback(
+    async (notif: Omit<AppNotification, 'id' | 'createdAt' | 'read'>) => {
+      const created: AppNotification = {
+        id: createId(),
+        ...notif,
+        read: false,
+        createdAt: new Date().toISOString(),
+      };
+      setSnapshot((prev) => ({ ...prev, notifications: [created, ...prev.notifications] }));
+      if (repo) await repo.saveNotification(created);
+    },
+    [repo]
+  );
+
+  const markAllNotificationsRead = useCallback(async () => {
+    setSnapshot((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((n) => ({ ...n, read: true })),
+    }));
+    if (repo) await repo.markAllNotificationsRead();
+  }, [repo]);
+
+  const deleteNotification = useCallback(
+    async (id: string) => {
+      setSnapshot((prev) => ({
+        ...prev,
+        notifications: prev.notifications.filter((n) => n.id !== id),
+      }));
+      if (repo) await repo.deleteNotification(id);
+    },
+    [repo]
+  );
+
+  const applyProposedAction = useCallback(
+    async (action: ProposedTaskAction) => {
+      const p = action.payload;
+      switch (action.type) {
+        case 'create_task': {
+          await createTask({
+            title: String(p.title || 'New AI Task'),
+            priority: ([1, 2, 3, 4].includes(Number(p.priority)) ? Number(p.priority) : 3) as Priority,
+            dueDate: (p.dueDate as string | null) ?? null,
+            dueTime: (p.dueTime as string | null) ?? null,
+            tags: Array.isArray(p.tags) ? (p.tags as string[]) : [],
+            estimatedMinutes: Number(p.estimatedMinutes) || 30,
+            energyLevel: (p.energyLevel as Task['energyLevel']) || 'medium',
+          });
+          pushToast(`AI created task "${String(p.title)}"`, true);
+          break;
+        }
+        case 'complete_task': {
+          if (typeof p.taskId === 'string') {
+            await toggleTaskDone(p.taskId);
+          }
+          break;
+        }
+        case 'reschedule_task': {
+          if (typeof p.taskId === 'string') {
+            await updateTask(p.taskId, {
+              dueDate: (p.dueDate as string | null) ?? toLocalDateKey(),
+              dueTime: (p.dueTime as string | null) ?? null,
+            });
+            pushToast('Rescheduled task', true);
+          }
+          break;
+        }
+        case 'update_priority': {
+          if (typeof p.taskId === 'string') {
+            await updateTask(p.taskId, {
+              priority: ([1, 2, 3, 4].includes(Number(p.priority)) ? Number(p.priority) : 2) as Priority,
+            });
+            pushToast('Updated priority', true);
+          }
+          break;
+        }
+        case 'add_subtasks': {
+          if (typeof p.taskId === 'string' && Array.isArray(p.subtasks)) {
+            const existing = snapshotRef.current.tasks.find((t) => t.id === p.taskId);
+            if (existing) {
+              const newSubs = (p.subtasks as string[]).map((title, idx) => ({
+                id: createId(),
+                title,
+                completed: false,
+                order: existing.subtasks.length + idx,
+              }));
+              await updateTask(existing.id, { subtasks: [...existing.subtasks, ...newSubs] });
+              pushToast(`Added ${newSubs.length} subtasks`, true);
+            }
+          }
+          break;
+        }
+      }
+    },
+    [createTask, pushToast, toggleTaskDone, updateTask]
+  );
+
+  const undo = useCallback(async () => {
+    const prev = undoStack.current.pop();
+    if (!prev) return;
+    const cur = snapshotRef.current;
+    redoStack.current.push({
+      tasks: structuredClone(cur.tasks),
+      projects: structuredClone(cur.projects),
+      timeBlocks: structuredClone(cur.timeBlocks),
+    });
+    setSnapshot((s) => ({
+      ...s,
+      tasks: prev.tasks,
+      projects: prev.projects,
+      timeBlocks: prev.timeBlocks,
+    }));
+    setHistoryVersion((v) => v + 1);
+    if (repo) {
+      await repo.saveTasksBatch(prev.tasks);
+      await repo.saveTimeBlocksBatch(prev.timeBlocks);
+    }
+    pushToast('Undid last change');
+  }, [pushToast, repo]);
+
+  const redo = useCallback(async () => {
+    const next = redoStack.current.pop();
+    if (!next) return;
+    const cur = snapshotRef.current;
+    undoStack.current.push({
+      tasks: structuredClone(cur.tasks),
+      projects: structuredClone(cur.projects),
+      timeBlocks: structuredClone(cur.timeBlocks),
+    });
+    setSnapshot((s) => ({
+      ...s,
+      tasks: next.tasks,
+      projects: next.projects,
+      timeBlocks: next.timeBlocks,
+    }));
+    setHistoryVersion((v) => v + 1);
+    if (repo) {
+      await repo.saveTasksBatch(next.tasks);
+      await repo.saveTimeBlocksBatch(next.timeBlocks);
+    }
+    pushToast('Redid change');
+  }, [pushToast, repo]);
+
+  const loadSampleData = useCallback(async () => {
+    if (!repo) return;
+    const seed = createSeedWorkspace(true);
+    const bundle: ExportBundle = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      app: 'cadence',
+      data: seed,
+    };
+    const next = await repo.importWorkspace(bundle, 'merge');
+    await repo.savePreferences({ ...snapshotRef.current.preferences, onboardingCompleted: true });
+    setSnapshot({
+      ...next,
+      preferences: { ...snapshotRef.current.preferences, onboardingCompleted: true },
+    });
+    pushToast('Sample workspace loaded!');
+  }, [pushToast, repo]);
+
+  const completeOnboarding = useCallback(
+    async (withSampleData: boolean) => {
+      if (withSampleData) {
+        await loadSampleData();
+      } else {
+        await updatePreferences({ onboardingCompleted: true });
+      }
+    },
+    [loadSampleData, updatePreferences]
+  );
+
+  const exportWorkspace = useCallback(async (): Promise<ExportBundle> => {
+    if (!repo) {
+      return {
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        app: 'cadence',
+        data: snapshotRef.current,
+      };
+    }
+    return repo.exportWorkspace();
+  }, [repo]);
+
+  const importWorkspace = useCallback(
+    async (bundle: ExportBundle, mode: 'replace' | 'merge') => {
+      if (!repo) return;
+      const next = await repo.importWorkspace(bundle, mode);
+      setSnapshot(next);
+      pushToast(`Workspace imported (${mode})`);
+    },
+    [pushToast, repo]
+  );
+
+  const resetWorkspace = useCallback(async () => {
+    if (!repo) return;
+    await repo.clearWorkspace();
+    const fresh = createEmptyWorkspace();
+    fresh.preferences = { ...getDefaultPreferences(), onboardingCompleted: true };
+    await repo.savePreferences(fresh.preferences);
+    setSnapshot(fresh);
+    pushToast('Workspace cleared');
+  }, [pushToast, repo]);
+
+  const toggleTaskSelection = useCallback((id: string) => {
+    setSelectedTaskIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  }, []);
+
+  const clearTaskSelection = useCallback(() => setSelectedTaskIds([]), []);
+  const selectAllTasks = useCallback((ids: string[]) => setSelectedTaskIds(ids), []);
+
+  const value = useMemo<AppContextValue>(
+    () => ({
+      loading,
+      repo,
+      snapshot,
+      aiSettings,
+      activeNav,
+      selectedTaskId,
+      selectedTaskIds,
+      searchQuery,
+      toasts,
+      canUndo: undoStack.current.length > 0 && historyVersion >= 0,
+      canRedo: redoStack.current.length > 0 && historyVersion >= 0,
+
+      setActiveNav,
+      setSelectedTaskId,
+      setSearchQuery,
+      toggleTaskSelection,
+      clearTaskSelection,
+      selectAllTasks,
+
+      updateAISettings,
+      updatePreferences,
+      switchRepository: bootRepository,
+
+      createTask,
+      updateTask,
+      toggleTaskDone,
+      deleteTask,
+      reorderTasks,
+      bulkUpdateTasks,
+      bulkDeleteTasks,
+
+      createProject,
+      updateProject,
+      deleteProject,
+
+      createSection,
+      deleteSection,
+
+      createLabel,
+      deleteLabel,
+
+      createSavedFilter,
+      deleteSavedFilter,
+
+      createTimeBlock,
+      updateTimeBlock,
+      deleteTimeBlock,
+      applyTimeBlocksBatch,
+
+      createHabit,
+      toggleHabitDate,
+      deleteHabit,
+
+      createGoal,
+      updateGoal,
+      deleteGoal,
+
+      recordFocusSession,
+      addNotification,
+      markAllNotificationsRead,
+      deleteNotification,
+
+      applyProposedAction,
+
+      undo,
+      redo,
+      pushToast,
+      dismissToast,
+
+      loadSampleData,
+      completeOnboarding,
+      exportWorkspace,
+      importWorkspace,
+      resetWorkspace,
+    }),
+    [
+      loading,
+      repo,
+      snapshot,
+      aiSettings,
+      activeNav,
+      selectedTaskId,
+      selectedTaskIds,
+      searchQuery,
+      toasts,
+      historyVersion,
+      setActiveNav,
+      toggleTaskSelection,
+      clearTaskSelection,
+      selectAllTasks,
+      updateAISettings,
+      updatePreferences,
+      bootRepository,
+      createTask,
+      updateTask,
+      toggleTaskDone,
+      deleteTask,
+      reorderTasks,
+      bulkUpdateTasks,
+      bulkDeleteTasks,
+      createProject,
+      updateProject,
+      deleteProject,
+      createSection,
+      deleteSection,
+      createLabel,
+      deleteLabel,
+      createSavedFilter,
+      deleteSavedFilter,
+      createTimeBlock,
+      updateTimeBlock,
+      deleteTimeBlock,
+      applyTimeBlocksBatch,
+      createHabit,
+      toggleHabitDate,
+      deleteHabit,
+      createGoal,
+      updateGoal,
+      deleteGoal,
+      recordFocusSession,
+      addNotification,
+      markAllNotificationsRead,
+      deleteNotification,
+      applyProposedAction,
+      undo,
+      redo,
+      pushToast,
+      dismissToast,
+      loadSampleData,
+      completeOnboarding,
+      exportWorkspace,
+      importWorkspace,
+      resetWorkspace,
+    ]
+  );
+
+  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+};
+
+export function useAppStore(): AppContextValue {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('useAppStore must be used inside AppProvider');
+  return ctx;
+}

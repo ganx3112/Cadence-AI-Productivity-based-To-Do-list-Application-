@@ -1,0 +1,150 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createSeedWorkspace } from '../data/seedData';
+import { AIService } from '../services/ai/AIService';
+import type { AISettings } from '../types/ai';
+import { toLocalDateKey } from '../utils/dates';
+
+describe('AIService across all 3 providers + fallback', () => {
+  const ai = new AIService();
+  const seed = createSeedWorkspace(true);
+  const todayKey = toLocalDateKey();
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('generates daily plan, breakdown, smart reschedule diff, and insights with Heuristic provider', async () => {
+    const settings: AISettings = {
+      preferredProvider: 'heuristic',
+      ollamaUrl: 'http://localhost:11434',
+      ollamaModel: 'llama3.2',
+      geminiApiKey: '',
+      geminiModel: 'gemini-2.5-flash',
+      autoSuggestOnNewTask: true,
+    };
+
+    const plan = await ai.generateDailyPlan(
+      seed.tasks,
+      seed.timeBlocks,
+      seed.preferences,
+      todayKey,
+      settings
+    );
+    expect(plan.providerUsed).toBe('heuristic');
+    expect(plan.data.slots.length).toBeGreaterThan(0);
+
+    const resched = await ai.smartReschedule(
+      'I lost 3 hours today',
+      seed.tasks,
+      seed.timeBlocks,
+      seed.preferences,
+      todayKey,
+      settings
+    );
+    expect(resched.providerUsed).toBe('heuristic');
+    expect(resched.data.changes.length).toBeGreaterThan(0);
+
+    const breakdown = await ai.breakDownTask(seed.tasks[0], settings);
+    expect(breakdown.data.length).toBeGreaterThanOrEqual(3);
+
+    const chat = await ai.chatWithAssistant(
+      'Add task Buy notebook tomorrow 4pm p2',
+      [],
+      {
+        tasks: seed.tasks,
+        projects: seed.projects,
+        timeBlocks: seed.timeBlocks,
+        habits: seed.habits,
+        goals: seed.goals,
+        focusSessions: seed.focusSessions,
+        preferences: seed.preferences,
+        todayKey,
+      },
+      settings
+    );
+    expect(chat.data.proposedActions.length).toBe(1);
+    expect(chat.data.proposedActions[0].type).toBe('create_task');
+
+    const insights = await ai.generateInsightsReport(
+      {
+        tasks: seed.tasks,
+        projects: seed.projects,
+        timeBlocks: seed.timeBlocks,
+        habits: seed.habits,
+        goals: seed.goals,
+        focusSessions: seed.focusSessions,
+        preferences: seed.preferences,
+        todayKey,
+      },
+      settings
+    );
+    expect(insights.data.headline.length).toBeGreaterThan(5);
+  });
+
+  it('uses Ollama when reachable and falls back to Heuristic on network failure', async () => {
+    const settings: AISettings = {
+      preferredProvider: 'ollama',
+      ollamaUrl: 'http://localhost:11434',
+      ollamaModel: 'llama3.2',
+      geminiApiKey: '',
+      geminiModel: 'gemini-2.5-flash',
+      autoSuggestOnNewTask: true,
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          message: {
+            content: JSON.stringify({ subtasks: ['Step A', 'Step B', 'Step C'] }),
+          },
+        }),
+        { status: 200 }
+      )
+    );
+
+    const okRes = await ai.breakDownTask(seed.tasks[0], settings);
+    expect(okRes.providerUsed).toBe('ollama');
+    expect(okRes.data).toEqual(['Step A', 'Step B', 'Step C']);
+
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('Connection refused'));
+    const fallbackRes = await ai.breakDownTask(seed.tasks[0], settings);
+    expect(fallbackRes.providerUsed).toBe('heuristic');
+    expect(fallbackRes.fallbackReason).toContain('ollama unavailable');
+    expect(fallbackRes.data.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('uses Gemini when API key valid and falls back to Heuristic on HTTP 429 rate limit', async () => {
+    const settings: AISettings = {
+      preferredProvider: 'gemini',
+      ollamaUrl: 'http://localhost:11434',
+      ollamaModel: 'llama3.2',
+      geminiApiKey: 'test-key-123',
+      geminiModel: 'gemini-2.5-flash',
+      autoSuggestOnNewTask: true,
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: JSON.stringify({ subtasks: ['G1', 'G2', 'G3'] }) }],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      )
+    );
+
+    const okRes = await ai.breakDownTask(seed.tasks[0], settings);
+    expect(okRes.providerUsed).toBe('gemini');
+    expect(okRes.data).toEqual(['G1', 'G2', 'G3']);
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('Quota exceeded', { status: 429 }));
+    const rateLimitRes = await ai.breakDownTask(seed.tasks[0], settings);
+    expect(rateLimitRes.providerUsed).toBe('heuristic');
+    expect(rateLimitRes.fallbackReason).toContain('rate limit');
+  });
+});
