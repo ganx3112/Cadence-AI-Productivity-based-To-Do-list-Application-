@@ -1,4 +1,6 @@
 import React, { useEffect, useId, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { Browser } from '@capacitor/browser';
 import {
   AlertCircle,
   ArrowLeft,
@@ -49,6 +51,16 @@ export const AuthPage: React.FC = () => {
       setSuccessMsg('Enter a new password for your account.');
     }
   }, [passwordRecoveryMode]);
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    const listenerPromise = Browser.addListener('browserFinished', () => {
+      setOauthBusy(false);
+    });
+    return () => {
+      void listenerPromise.then((handle) => handle.remove());
+    };
+  }, []);
 
   const switchMode = (next: AuthMode) => {
     setMode(next);
@@ -173,15 +185,36 @@ export const AuthPage: React.FC = () => {
 
     setOauthBusy(true);
     try {
-      const { error } = await supabase.auth.signInWithOAuth({
-        provider: 'google',
-        options: {
-          redirectTo: window.location.origin,
-        },
-      });
-      if (error) {
-        setErrorMsg(error.message);
-        setOauthBusy(false);
+      if (Capacitor.isNativePlatform()) {
+        const { data, error } = await supabase.auth.signInWithOAuth({
+          provider: 'google',
+          options: {
+            redirectTo: 'com.cadence.app://login-callback',
+            skipBrowserRedirect: true,
+          },
+        });
+        if (error) {
+          setErrorMsg(error.message);
+          setOauthBusy(false);
+          return;
+        }
+        if (data?.url) {
+          await Browser.open({ url: data.url });
+        } else {
+          setErrorMsg('Unable to start Google sign-in: missing OAuth URL.');
+          setOauthBusy(false);
+        }
+      } else {
+        const { error } = await supabase.auth.signInWithOAuth({
+          provider: 'google',
+          options: {
+            redirectTo: window.location.origin,
+          },
+        });
+        if (error) {
+          setErrorMsg(error.message);
+          setOauthBusy(false);
+        }
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to start Google sign-in.');

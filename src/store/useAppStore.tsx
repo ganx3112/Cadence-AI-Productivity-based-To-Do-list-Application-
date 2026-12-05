@@ -1,4 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
+import { Browser } from '@capacitor/browser';
+import { Capacitor } from '@capacitor/core';
 import { createEmptyWorkspace, createSeedWorkspace, getDefaultPreferences } from '../data/seedData';
 import { createActiveRepository } from '../repositories/RepositoryManager';
 import { loadAISettings, saveAISettings } from '../services/ai/AIService';
@@ -284,6 +287,75 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       listener.subscription.unsubscribe();
     };
   }, [bootRepository, setActiveNav]);
+
+  // Handle native Capacitor OAuth deep-link callback (com.cadence.app://login-callback)
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform() || !isSupabaseConfigured || !supabase) return;
+    const client = supabase;
+    let cancelled = false;
+
+    const handleOAuthCallbackUrl = async (url: string) => {
+      if (!url.startsWith('com.cadence.app://login-callback')) return;
+
+      try {
+        await Browser.close().catch(() => {});
+        const parsed = new URL(url);
+        const queryParams = parsed.searchParams;
+        const hashParams = new URLSearchParams(parsed.hash.replace(/^#/, ''));
+
+        const errorDesc =
+          queryParams.get('error_description') ||
+          hashParams.get('error_description') ||
+          queryParams.get('error') ||
+          hashParams.get('error');
+
+        if (errorDesc) {
+          if (!cancelled) pushToast(`Google sign-in failed: ${errorDesc}`);
+          return;
+        }
+
+        const code = queryParams.get('code');
+        if (code) {
+          const { error } = await client.auth.exchangeCodeForSession(code);
+          if (error && !cancelled) {
+            pushToast(`Google sign-in failed: ${error.message}`);
+          }
+          return;
+        }
+
+        const accessToken = hashParams.get('access_token');
+        const refreshToken = hashParams.get('refresh_token');
+        if (accessToken && refreshToken) {
+          const { error } = await client.auth.setSession({
+            access_token: accessToken,
+            refresh_token: refreshToken,
+          });
+          if (error && !cancelled) {
+            pushToast(`Google sign-in failed: ${error.message}`);
+          }
+        }
+      } catch (err) {
+        if (!cancelled) {
+          pushToast(err instanceof Error ? err.message : 'Google sign-in callback failed');
+        }
+      }
+    };
+
+    void CapacitorApp.getLaunchUrl().then((res) => {
+      if (res?.url && !cancelled) {
+        void handleOAuthCallbackUrl(res.url);
+      }
+    });
+
+    const listenerPromise = CapacitorApp.addListener('appUrlOpen', ({ url }) => {
+      void handleOAuthCallbackUrl(url);
+    });
+
+    return () => {
+      cancelled = true;
+      void listenerPromise.then((handle) => handle.remove());
+    };
+  }, [pushToast]);
 
   // Enforce #/login redirect for unauthenticated users when Supabase cloud auth is active
   useEffect(() => {
