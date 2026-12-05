@@ -19,6 +19,7 @@ import { AIAssistantDrawer } from './components/ai/AIAssistantDrawer';
 import { BrainDumpModal } from './components/ai/BrainDumpModal';
 import { SmartRescheduleModal } from './components/ai/SmartRescheduleModal';
 import { AuthPage } from './components/auth/AuthPage';
+import { CadenceLogo } from './components/common/CadenceLogo';
 import { ToastStack } from './components/common/ToastStack';
 import { CommandPalette } from './components/layout/CommandPalette';
 import { NotificationsPopover } from './components/layout/NotificationsPopover';
@@ -266,6 +267,8 @@ const AppShell: React.FC = () => {
             >
               <Menu className="h-5 w-5" />
             </button>
+
+            <CadenceLogo size="sm" showWordmark={false} className="md:hidden" />
 
             <div className="relative flex-1 max-w-md">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />

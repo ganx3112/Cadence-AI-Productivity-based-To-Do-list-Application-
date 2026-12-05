@@ -8,10 +8,10 @@ import {
   Loader2,
   Lock,
   Mail,
-  Sparkles,
 } from 'lucide-react';
 import { supabase } from '../../services/supabase';
 import { useAppStore } from '../../store/useAppStore';
+import { CadenceLogo } from '../common/CadenceLogo';
 
 type AuthMode = 'signin' | 'signup' | 'forgot' | 'recovery';
 
@@ -212,16 +212,11 @@ export const AuthPage: React.FC = () => {
       <div className="w-full max-w-md space-y-6">
         {/* Brand Header */}
         <div className="flex flex-col items-center text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent)] text-xl font-bold text-white shadow-lg">
-            C
-          </div>
-          <div className="mt-3 flex items-center gap-1.5 text-lg font-bold tracking-tight">
-            <span>Cadence</span>
-            <Sparkles className="h-4 w-4 text-[var(--accent)]" />
-          </div>
-          <p className="mt-1 text-xs text-[var(--text-muted)]">
-            Free-forever AI Productivity &amp; Personal Planner
-          </p>
+          <CadenceLogo
+            size="lg"
+            layout="stacked"
+            subtitle="Free-forever AI Productivity & Personal Planner"
+          />
         </div>
 
         {/* Auth Card */}

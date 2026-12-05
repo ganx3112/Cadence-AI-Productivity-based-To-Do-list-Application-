@@ -24,6 +24,7 @@ import { useAppStore } from '../../store/useAppStore';
 import type { ActiveNavView } from '../../types/domain';
 import { cn } from '../../utils/cn';
 import { toLocalDateKey } from '../../utils/dates';
+import { CadenceLogo } from '../common/CadenceLogo';
 
 interface SidebarProps {
   mobileOpen: boolean;
@@ -124,17 +125,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) =
     <div className="flex h-full flex-col bg-[var(--bg-surface)] text-[var(--text-primary)]">
       {/* Brand Header */}
       <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3.5">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--accent)] text-sm font-bold text-white shadow-sm">
-            C
-          </div>
-          <div>
-            <div className="text-sm font-bold tracking-tight leading-none">Cadence</div>
-            <div className="mt-0.5 text-[10px] font-medium text-[var(--text-muted)]">
-              Free AI Productivity
-            </div>
-          </div>
-        </div>
+        <CadenceLogo size="md" subtitle="Free AI Productivity" />
         <button
           type="button"
           onClick={onCloseMobile}
