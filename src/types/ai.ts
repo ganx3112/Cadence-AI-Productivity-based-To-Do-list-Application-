@@ -1,4 +1,4 @@
-import type { EnergyLevel, Priority, RecurrenceRule, Task } from './domain';
+import type { EnergyLevel, Priority, RecurrenceRule } from './domain';
 
 export type AIProviderType = 'heuristic' | 'ollama' | 'gemini';
 
@@ -6,7 +6,6 @@ export interface AISettings {
   preferredProvider: AIProviderType;
   ollamaUrl: string;
   ollamaModel: string;
-  geminiApiKey: string;
   geminiModel: string;
   autoSuggestOnNewTask: boolean;
 }

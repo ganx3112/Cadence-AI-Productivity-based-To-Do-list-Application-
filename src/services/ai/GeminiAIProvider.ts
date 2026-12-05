@@ -24,10 +24,15 @@ function extractJson<T>(text: string): T {
 export class GeminiAIProvider implements IAIProvider {
   readonly id = 'gemini' as const;
 
-  constructor(private apiKey: string, private model = 'gemini-2.5-flash') {}
+  constructor(private model = 'gemini-2.5-flash') {}
+
+  private getApiKey(): string {
+    return (import.meta.env.VITE_GEMINI_API_KEY ?? '').trim();
+  }
 
   private async generateJson<T>(systemPrompt: string, userPrompt: string, timeoutMs = 20000): Promise<T> {
-    if (!this.apiKey.trim()) {
+    const apiKey = this.getApiKey();
+    if (!apiKey) {
       throw new Error('Gemini API key is not configured.');
     }
 
@@ -36,7 +41,7 @@ export class GeminiAIProvider implements IAIProvider {
     try {
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
         this.model
-      )}:generateContent?key=${encodeURIComponent(this.apiKey.trim())}`;
+      )}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
       const res = await fetch(endpoint, {
         method: 'POST',

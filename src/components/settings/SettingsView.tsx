@@ -1,12 +1,15 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Bell,
   Bot,
   Check,
-  Cloud,
-  Database,
   Download,
+  Eye,
+  EyeOff,
   HardDrive,
+  LayoutGrid,
   Loader2,
   Palette,
   RefreshCw,
@@ -14,8 +17,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { ATTACHMENT_LIMITS } from '../../repositories/IDataRepository';
-import { loadSupabaseConfig, saveSupabaseConfig } from '../../repositories/RepositoryManager';
-import { SupabaseRepository } from '../../repositories/SupabaseRepository';
+import { isGeminiConfigured } from '../../services/ai/AIService';
 import { OllamaAIProvider } from '../../services/ai/OllamaAIProvider';
 import { requestNotificationPermission } from '../../services/notifications';
 import { useAppStore } from '../../store/useAppStore';
@@ -46,7 +48,6 @@ export const SettingsView: React.FC = () => {
     repo,
     updatePreferences,
     updateAISettings,
-    switchRepository,
     exportWorkspace,
     importWorkspace,
     createTask,
@@ -60,24 +61,38 @@ export const SettingsView: React.FC = () => {
   const [testingOllama, setTestingOllama] = useState(false);
   const [ollamaStatus, setOllamaStatus] = useState<string | null>(null);
 
-  const [supaCfg, setSupaCfg] = useState(loadSupabaseConfig);
-  const [authEmail, setAuthEmail] = useState('');
-  const [authPassword, setAuthPassword] = useState('');
-  const [authUserEmail, setAuthUserEmail] = useState<string | null>(null);
-  const [supaBusy, setSupaBusy] = useState(false);
-
   const [attachBytes, setAttachBytes] = useState(0);
   const jsonInputRef = useRef<HTMLInputElement>(null);
   const csvInputRef = useRef<HTMLInputElement>(null);
 
+  const geminiAvailable = isGeminiConfigured();
+
   useEffect(() => {
     if (repo) {
       void repo.getTotalAttachmentBytes().then(setAttachBytes);
-      if (repo instanceof SupabaseRepository) {
-        void repo.getCurrentUser().then((u) => setAuthUserEmail(u?.email ?? null));
-      }
     }
   }, [repo, snapshot.tasks]);
+
+  const sortedWidgets = useMemo(
+    () => [...prefs.dashboardWidgets].sort((a, b) => a.order - b.order),
+    [prefs.dashboardWidgets]
+  );
+
+  const toggleWidgetVisibility = (id: string) => {
+    const next = sortedWidgets.map((w) => (w.id === id ? { ...w, visible: !w.visible } : w));
+    void updatePreferences({ dashboardWidgets: next });
+  };
+
+  const moveWidgetOrder = (index: number, dir: -1 | 1) => {
+    const target = index + dir;
+    if (target < 0 || target >= sortedWidgets.length) return;
+    const copy = [...sortedWidgets];
+    const [item] = copy.splice(index, 1);
+    copy.splice(target, 0, item);
+    void updatePreferences({
+      dashboardWidgets: copy.map((w, idx) => ({ ...w, order: idx })),
+    });
+  };
 
   const handleTestOllama = async () => {
     setTestingOllama(true);
@@ -92,7 +107,7 @@ export const SettingsView: React.FC = () => {
       );
     } catch (err) {
       setOllamaStatus(
-        `Could not connect to Ollama at ${aiSettings.ollamaUrl}. Ensure Ollama is running with OLLAMA_ORIGINS="*". (${
+        `Could not connect to local Ollama service. Ensure Ollama is running with OLLAMA_ORIGINS="*". (${
           err instanceof Error ? err.message : 'Error'
         })`
       );
@@ -171,38 +186,12 @@ export const SettingsView: React.FC = () => {
     pushToast(`Imported ${tasks.length} task(s) from CSV`);
   };
 
-  const handleSaveSupabase = async (enabled: boolean) => {
-    const next = { ...supaCfg, enabled };
-    setSupaCfg(next);
-    saveSupabaseConfig(next);
-    await switchRepository();
-    pushToast(enabled ? 'Switched to Supabase Cloud Sync' : 'Switched to Local IndexedDB');
-  };
-
-  const handleSupabaseAuth = async (mode: 'signin' | 'signup') => {
-    if (!(repo instanceof SupabaseRepository)) return;
-    setSupaBusy(true);
-    try {
-      const user =
-        mode === 'signin'
-          ? await repo.signIn(authEmail, authPassword)
-          : await repo.signUp(authEmail, authPassword);
-      setAuthUserEmail(user.email);
-      await switchRepository();
-      pushToast(`Signed in as ${user.email}`);
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Auth failed');
-    } finally {
-      setSupaBusy(false);
-    }
-  };
-
   return (
     <div className="mx-auto max-w-3xl space-y-6 pb-8">
       <div>
         <h1 className="text-xl font-bold text-[var(--text-primary)]">Settings & Personalization</h1>
         <p className="text-xs text-[var(--text-muted)]">
-          100% free forever — zero subscriptions, zero locked features. Customize themes, AI providers, sync, and backups.
+          100% free forever — zero subscriptions, zero locked features. Customize themes, widget layout, AI assistant behavior, and backups.
         </p>
       </div>
 
@@ -362,11 +351,65 @@ export const SettingsView: React.FC = () => {
         </div>
       </section>
 
-      {/* AI Provider Configuration */}
+      {/* Dashboard Widget Layout */}
+      <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4">
+        <div>
+          <h2 className="flex items-center gap-2 text-sm font-semibold">
+            <LayoutGrid className="h-4 w-4 text-[var(--accent)]" />
+            Today Dashboard Widget Layout
+          </h2>
+          <p className="text-xs text-[var(--text-muted)]">
+            Choose which widgets appear on your Today view and reorder them to match your workflow.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs">
+          {sortedWidgets.map((w, idx) => (
+            <div
+              key={w.id}
+              className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 px-3 py-2"
+            >
+              <span className="font-medium text-[var(--text-primary)]">{w.label}</span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => moveWidgetOrder(idx, -1)}
+                  disabled={idx === 0}
+                  aria-label={`Move ${w.label} up`}
+                  className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] disabled:opacity-30"
+                >
+                  <ArrowUp className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => moveWidgetOrder(idx, 1)}
+                  disabled={idx === sortedWidgets.length - 1}
+                  aria-label={`Move ${w.label} down`}
+                  className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] disabled:opacity-30"
+                >
+                  <ArrowDown className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleWidgetVisibility(w.id)}
+                  aria-label={`${w.visible ? 'Hide' : 'Show'} ${w.label}`}
+                  className={`rounded p-1 ${
+                    w.visible ? 'text-emerald-600 dark:text-emerald-400' : 'text-[var(--text-muted)]'
+                  }`}
+                >
+                  {w.visible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* AI Assistant Preferences (No credentials or API keys exposed) */}
       <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4">
         <h2 className="flex items-center gap-2 text-sm font-semibold">
           <Bot className="h-4 w-4 text-[var(--accent)]" />
-          AI Provider (Free / Self-Hostable + Offline Fallback)
+          AI Assistant Preferences
         </h2>
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 text-xs">
@@ -374,23 +417,27 @@ export const SettingsView: React.FC = () => {
             {
               id: 'heuristic',
               title: 'Offline Heuristic',
-              desc: '100% local, instant, zero API keys',
+              desc: '100% local, instant, zero API calls',
             },
             {
               id: 'ollama',
               title: 'Ollama (Local LLM)',
-              desc: 'Self-hosted models on localhost:11434',
+              desc: 'Self-hosted local models',
             },
             {
               id: 'gemini',
-              title: 'Google Gemini Free Tier',
-              desc: 'Your own AI Studio key (stored locally)',
+              title: 'Google Gemini',
+              desc: geminiAvailable
+                ? 'Configured via environment'
+                : 'Falls back to Heuristic if unconfigured',
             },
           ] as const).map((opt) => (
             <button
               key={opt.id}
               type="button"
-              onClick={() => updateAISettings({ ...aiSettings, preferredProvider: opt.id as AIProviderType })}
+              onClick={() =>
+                updateAISettings({ ...aiSettings, preferredProvider: opt.id as AIProviderType })
+              }
               className={`rounded-xl border p-3 text-left transition ${
                 aiSettings.preferredProvider === opt.id
                   ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
@@ -405,45 +452,34 @@ export const SettingsView: React.FC = () => {
 
         {aiSettings.preferredProvider === 'ollama' && (
           <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3 text-xs">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="space-y-1">
-                <span>Ollama Base URL</span>
+            <label className="block space-y-1">
+              <span>Model Name</span>
+              {ollamaModels.length > 0 ? (
+                <select
+                  value={aiSettings.ollamaModel}
+                  onChange={(e) =>
+                    updateAISettings({ ...aiSettings, ollamaModel: e.target.value })
+                  }
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+                >
+                  {ollamaModels.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              ) : (
                 <input
-                  type="url"
-                  value={aiSettings.ollamaUrl}
-                  onChange={(e) => updateAISettings({ ...aiSettings, ollamaUrl: e.target.value })}
+                  type="text"
+                  value={aiSettings.ollamaModel}
+                  onChange={(e) =>
+                    updateAISettings({ ...aiSettings, ollamaModel: e.target.value })
+                  }
+                  placeholder="llama3.2"
                   className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5"
                 />
-              </label>
-              <label className="space-y-1">
-                <span>Model Name</span>
-                {ollamaModels.length > 0 ? (
-                  <select
-                    value={aiSettings.ollamaModel}
-                    onChange={(e) =>
-                      updateAISettings({ ...aiSettings, ollamaModel: e.target.value })
-                    }
-                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5"
-                  >
-                    {ollamaModels.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    type="text"
-                    value={aiSettings.ollamaModel}
-                    onChange={(e) =>
-                      updateAISettings({ ...aiSettings, ollamaModel: e.target.value })
-                    }
-                    placeholder="llama3.2"
-                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5"
-                  />
-                )}
-              </label>
-            </div>
+              )}
+            </label>
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -451,7 +487,11 @@ export const SettingsView: React.FC = () => {
                 disabled={testingOllama}
                 className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-1.5 font-semibold text-white"
               >
-                {testingOllama ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                {testingOllama ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
                 Test & Fetch Models
               </button>
               {ollamaStatus && <span className="text-[var(--text-secondary)]">{ollamaStatus}</span>}
@@ -461,36 +501,22 @@ export const SettingsView: React.FC = () => {
 
         {aiSettings.preferredProvider === 'gemini' && (
           <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3 text-xs">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="space-y-1">
-                <span>Gemini API Key (saved only in localStorage)</span>
-                <input
-                  type="password"
-                  value={aiSettings.geminiApiKey}
-                  onChange={(e) =>
-                    updateAISettings({ ...aiSettings, geminiApiKey: e.target.value })
-                  }
-                  placeholder="AIza..."
-                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5"
-                />
-              </label>
-              <label className="space-y-1">
-                <span>Gemini Model</span>
-                <select
-                  value={aiSettings.geminiModel}
-                  onChange={(e) =>
-                    updateAISettings({ ...aiSettings, geminiModel: e.target.value })
-                  }
-                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5"
-                >
-                  <option value="gemini-2.5-flash">gemini-2.5-flash (Free Tier)</option>
-                  <option value="gemini-2.0-flash">gemini-2.0-flash (Free Tier)</option>
-                </select>
-              </label>
-            </div>
+            <label className="block space-y-1">
+              <span>Gemini Model</span>
+              <select
+                value={aiSettings.geminiModel}
+                onChange={(e) =>
+                  updateAISettings({ ...aiSettings, geminiModel: e.target.value })
+                }
+                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+              >
+                <option value="gemini-2.5-flash">gemini-2.5-flash (Free Tier)</option>
+                <option value="gemini-2.0-flash">gemini-2.0-flash (Free Tier)</option>
+              </select>
+            </label>
             <p className="text-[11px] text-[var(--text-muted)]">
-              Free-tier quotas (~10–15 requests/min & daily caps) are enforced by Google AI Studio.
-              If rate-limited (HTTP 429) or offline, Cadence automatically falls back to the Offline Heuristic Engine.
+              API credentials are managed privately via server/environment configuration.
+              If rate-limited (HTTP 429) or unconfigured, Cadence automatically falls back to the Offline Heuristic Engine.
             </p>
           </div>
         )}
@@ -518,110 +544,6 @@ export const SettingsView: React.FC = () => {
         >
           {prefs.notificationsEnabled ? 'Enabled' : 'Enable Notifications'}
         </button>
-      </section>
-
-      {/* Storage & Optional Supabase Cloud Sync */}
-      <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="flex items-center gap-2 text-sm font-semibold">
-            <Cloud className="h-4 w-4 text-[var(--accent)]" />
-            Storage Backend (Local IndexedDB vs Optional Supabase Sync)
-          </h2>
-          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11px] font-medium">
-            <Database className="h-3 w-3 text-[var(--accent)]" />
-            Active: {repo?.backend ?? 'indexeddb'}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
-          <label className="space-y-1">
-            <span>Supabase Project URL</span>
-            <input
-              type="url"
-              value={supaCfg.url}
-              onChange={(e) => setSupaCfg({ ...supaCfg, url: e.target.value })}
-              placeholder="https://your-project.supabase.co"
-              className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5"
-            />
-          </label>
-          <label className="space-y-1">
-            <span>Supabase Anon Key</span>
-            <input
-              type="password"
-              value={supaCfg.anonKey}
-              onChange={(e) => setSupaCfg({ ...supaCfg, anonKey: e.target.value })}
-              placeholder="eyJ..."
-              className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5"
-            />
-          </label>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <button
-            type="button"
-            disabled={!supaCfg.url || !supaCfg.anonKey}
-            onClick={() => void handleSaveSupabase(!supaCfg.enabled)}
-            className="rounded-xl bg-[var(--accent)] px-3.5 py-1.5 font-semibold text-white disabled:opacity-45"
-          >
-            {supaCfg.enabled ? 'Switch Back to Local IndexedDB' : 'Enable Supabase Backend'}
-          </button>
-        </div>
-
-        {repo instanceof SupabaseRepository && (
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3 text-xs space-y-2">
-            {authUserEmail ? (
-              <div className="flex items-center justify-between">
-                <span>
-                  Signed in as <strong>{authUserEmail}</strong>
-                </span>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await repo.signOut();
-                    setAuthUserEmail(null);
-                    await switchRepository();
-                  }}
-                  className="rounded-lg bg-[var(--bg-surface)] px-3 py-1 font-medium"
-                >
-                  Sign Out
-                </button>
-              </div>
-            ) : (
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="email"
-                  value={authEmail}
-                  onChange={(e) => setAuthEmail(e.target.value)}
-                  placeholder="Email"
-                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5"
-                />
-                <input
-                  type="password"
-                  value={authPassword}
-                  onChange={(e) => setAuthPassword(e.target.value)}
-                  placeholder="Password"
-                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5"
-                />
-                <button
-                  type="button"
-                  disabled={supaBusy}
-                  onClick={() => void handleSupabaseAuth('signin')}
-                  className="rounded-lg bg-[var(--accent)] px-3 py-1.5 font-semibold text-white"
-                >
-                  Sign In
-                </button>
-                <button
-                  type="button"
-                  disabled={supaBusy}
-                  onClick={() => void handleSupabaseAuth('signup')}
-                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 font-semibold"
-                >
-                  Sign Up
-                </button>
-              </div>
-            )}
-          </div>
-        )}
       </section>
 
       {/* Export / Import & Local Storage Quota */}

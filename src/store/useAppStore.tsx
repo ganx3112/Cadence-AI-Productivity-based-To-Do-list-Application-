@@ -3,6 +3,7 @@ import { createEmptyWorkspace, createSeedWorkspace, getDefaultPreferences } from
 import { createActiveRepository } from '../repositories/RepositoryManager';
 import { loadAISettings, saveAISettings } from '../services/ai/AIService';
 import { playGentleChime, triggerBrowserNotification } from '../services/notifications';
+import { isSupabaseConfigured, supabase } from '../services/supabase';
 import type { AISettings, ProposedTaskAction } from '../types/ai';
 import type {
   ActiveNavView,
@@ -16,11 +17,10 @@ import type {
   SavedFilter,
   Section,
   Task,
-  TaskStatus,
   TimeBlock,
   UserPreferences,
 } from '../types/domain';
-import type { ExportBundle, IDataRepository, WorkspaceSnapshot } from '../types/storage';
+import type { AuthUser, ExportBundle, IDataRepository, WorkspaceSnapshot } from '../types/storage';
 import { createId } from '../utils/cn';
 import { toLocalDateKey } from '../utils/dates';
 import { getNextOccurrence } from '../utils/recurrence';
@@ -40,6 +40,9 @@ interface HistorySnapshot {
 interface AppContextValue {
   loading: boolean;
   repo: IDataRepository | null;
+  authUser: AuthUser | null;
+  isCloudEnabled: boolean;
+  passwordRecoveryMode: boolean;
   snapshot: WorkspaceSnapshot;
   aiSettings: AISettings;
   activeNav: ActiveNavView;
@@ -59,7 +62,8 @@ interface AppContextValue {
 
   updateAISettings: (next: AISettings) => void;
   updatePreferences: (patch: Partial<UserPreferences>) => Promise<void>;
-  switchRepository: () => Promise<void>;
+  signOut: () => Promise<void>;
+  clearPasswordRecovery: () => void;
 
   createTask: (partial: Partial<Task> & { title: string }) => Promise<Task>;
   updateTask: (id: string, patch: Partial<Task>) => Promise<void>;
@@ -117,8 +121,9 @@ interface AppContextValue {
 const AppContext = createContext<AppContextValue | null>(null);
 
 function parseNavFromHash(): ActiveNavView {
-  const hash = window.location.hash.replace(/^#\/?/, '');
+  const hash = window.location.hash.replace(/^#\/?/, '').split('?')[0];
   if (!hash || hash === 'today') return { kind: 'today' };
+  if (hash === 'login') return { kind: 'login' };
   if (hash === 'inbox') return { kind: 'inbox' };
   if (hash === 'upcoming') return { kind: 'upcoming' };
   if (hash === 'planner/weekly') return { kind: 'planner', mode: 'weekly' };
@@ -147,6 +152,7 @@ function navToHash(view: ActiveNavView): string {
     case 'focus': return '#/focus';
     case 'analytics': return '#/analytics';
     case 'settings': return '#/settings';
+    case 'login': return '#/login';
     case 'project': return `#/project/${view.projectId}`;
     case 'filter': return `#/filter/${view.filterId}`;
     case 'tag': return `#/tag/${encodeURIComponent(view.tag)}`;
@@ -156,6 +162,8 @@ function navToHash(view: ActiveNavView): string {
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [loading, setLoading] = useState(true);
   const [repo, setRepo] = useState<IDataRepository | null>(null);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(false);
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot>(createEmptyWorkspace);
   const [aiSettings, setAISettings] = useState<AISettings>(loadAISettings);
   const [activeNav, setActiveNavState] = useState<ActiveNavView>(() => parseNavFromHash());
@@ -171,6 +179,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
+  const recoveryRef = useRef(passwordRecoveryMode);
+  recoveryRef.current = passwordRecoveryMode;
 
   const pushToast = useCallback((message: string, canUndo = false) => {
     const id = createId();
@@ -213,6 +223,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const bootRepository = useCallback(async () => {
     setLoading(true);
     try {
+      if (isSupabaseConfigured && supabase) {
+        const { data } = await supabase.auth.getUser();
+        if (!data.user) {
+          setAuthUser(null);
+          setRepo(null);
+          setSnapshot(createEmptyWorkspace());
+          return;
+        }
+        setAuthUser({ id: data.user.id, email: data.user.email ?? '' });
+      } else {
+        setAuthUser(null);
+      }
+
       const activeRepo = await createActiveRepository();
       const loaded = await activeRepo.loadSnapshot();
       setRepo(activeRepo);
@@ -223,8 +246,73 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   useEffect(() => {
-    bootRepository();
+    void bootRepository();
   }, [bootRepository]);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) return;
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setPasswordRecoveryMode(true);
+        setActiveNav({ kind: 'login' });
+        return;
+      }
+
+      if (event === 'SIGNED_OUT' || !session?.user) {
+        setAuthUser(null);
+        setPasswordRecoveryMode(false);
+        setRepo(null);
+        setSnapshot(createEmptyWorkspace());
+        undoStack.current = [];
+        redoStack.current = [];
+        setHistoryVersion((v) => v + 1);
+        setActiveNav({ kind: 'login' });
+        return;
+      }
+
+      if (event === 'SIGNED_IN' || event === 'USER_UPDATED') {
+        setAuthUser({ id: session.user.id, email: session.user.email ?? '' });
+        if (event === 'SIGNED_IN') {
+          void bootRepository();
+          if (!recoveryRef.current) {
+            setActiveNav({ kind: 'today' });
+          }
+        }
+      }
+    });
+    return () => {
+      listener.subscription.unsubscribe();
+    };
+  }, [bootRepository, setActiveNav]);
+
+  // Enforce #/login redirect for unauthenticated users when Supabase cloud auth is active
+  useEffect(() => {
+    if (loading || !isSupabaseConfigured) return;
+    if (!authUser && activeNav.kind !== 'login') {
+      setActiveNav({ kind: 'login' });
+    } else if (authUser && activeNav.kind === 'login' && !passwordRecoveryMode) {
+      setActiveNav({ kind: 'today' });
+    }
+  }, [activeNav.kind, authUser, loading, passwordRecoveryMode, setActiveNav]);
+
+  const signOut = useCallback(async () => {
+    if (supabase) {
+      await supabase.auth.signOut();
+    }
+    setAuthUser(null);
+    setPasswordRecoveryMode(false);
+    setRepo(null);
+    setSnapshot(createEmptyWorkspace());
+    undoStack.current = [];
+    redoStack.current = [];
+    setHistoryVersion((v) => v + 1);
+    setActiveNav({ kind: 'login' });
+    pushToast('Signed out');
+  }, [pushToast, setActiveNav]);
+
+  const clearPasswordRecovery = useCallback(() => {
+    setPasswordRecoveryMode(false);
+  }, []);
 
   // Apply theme, density, font size & accent CSS variables to documentElement
   useEffect(() => {
@@ -999,6 +1087,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     () => ({
       loading,
       repo,
+      authUser,
+      isCloudEnabled: isSupabaseConfigured,
+      passwordRecoveryMode,
       snapshot,
       aiSettings,
       activeNav,
@@ -1018,7 +1109,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       updateAISettings,
       updatePreferences,
-      switchRepository: bootRepository,
+      signOut,
+      clearPasswordRecovery,
 
       createTask,
       updateTask,
@@ -1075,6 +1167,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [
       loading,
       repo,
+      authUser,
+      passwordRecoveryMode,
       snapshot,
       aiSettings,
       activeNav,
@@ -1089,7 +1183,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       selectAllTasks,
       updateAISettings,
       updatePreferences,
-      bootRepository,
+      signOut,
+      clearPasswordRecovery,
       createTask,
       updateTask,
       toggleTaskDone,

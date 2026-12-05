@@ -215,4 +215,5 @@ export type ActiveNavView =
   | { kind: 'goals' }
   | { kind: 'focus' }
   | { kind: 'analytics' }
-  | { kind: 'settings' };
+  | { kind: 'settings' }
+  | { kind: 'login' };

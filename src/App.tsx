@@ -18,6 +18,7 @@ import {
 import { AIAssistantDrawer } from './components/ai/AIAssistantDrawer';
 import { BrainDumpModal } from './components/ai/BrainDumpModal';
 import { SmartRescheduleModal } from './components/ai/SmartRescheduleModal';
+import { AuthPage } from './components/auth/AuthPage';
 import { ToastStack } from './components/common/ToastStack';
 import { CommandPalette } from './components/layout/CommandPalette';
 import { NotificationsPopover } from './components/layout/NotificationsPopover';
@@ -56,6 +57,8 @@ const AppShell: React.FC = () => {
   const {
     loading,
     snapshot,
+    authUser,
+    isCloudEnabled,
     activeNav,
     setActiveNav,
     searchQuery,
@@ -213,8 +216,36 @@ const AppShell: React.FC = () => {
         );
       case 'settings':
         return <SettingsView />;
+      case 'login':
+        return null;
     }
   };
+
+  if (loading && isCloudEnabled && !authUser) {
+    return (
+      <div className="flex min-h-screen w-full items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-muted)]">
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-[var(--accent)] border-t-transparent" />
+      </div>
+    );
+  }
+
+  if (!loading && isCloudEnabled && !authUser) {
+    return (
+      <>
+        <AuthPage />
+        <ToastStack />
+      </>
+    );
+  }
+
+  if (activeNav.kind === 'login') {
+    return (
+      <>
+        <AuthPage />
+        <ToastStack />
+      </>
+    );
+  }
 
   return (
     <div className={`flex h-screen w-full overflow-hidden ${bgClass}`}>

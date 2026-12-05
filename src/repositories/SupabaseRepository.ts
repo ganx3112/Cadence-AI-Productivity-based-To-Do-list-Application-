@@ -1,5 +1,6 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { createEmptyWorkspace, getDefaultPreferences } from '../data/seedData';
+import { supabase } from '../services/supabase';
 import type {
   AppNotification,
   AttachmentMeta,
@@ -24,12 +25,11 @@ export class SupabaseRepository implements IDataRepository {
   private localFallback = new IndexedDBRepository();
   private userId: string | null = null;
 
-  constructor(url: string, anonKey: string) {
-    this.client = createClient(url, anonKey);
-  }
-
-  getClient(): SupabaseClient {
-    return this.client;
+  constructor() {
+    if (!supabase) {
+      throw new Error('Supabase environment variables are not configured.');
+    }
+    this.client = supabase;
   }
 
   async init(): Promise<void> {
@@ -46,25 +46,6 @@ export class SupabaseRepository implements IDataRepository {
     }
     this.userId = data.user.id;
     return { id: data.user.id, email: data.user.email ?? '' };
-  }
-
-  async signIn(email: string, password: string): Promise<AuthUser> {
-    const { data, error } = await this.client.auth.signInWithPassword({ email, password });
-    if (error || !data.user) throw new Error(error?.message || 'Sign in failed');
-    this.userId = data.user.id;
-    return { id: data.user.id, email: data.user.email ?? email };
-  }
-
-  async signUp(email: string, password: string): Promise<AuthUser> {
-    const { data, error } = await this.client.auth.signUp({ email, password });
-    if (error || !data.user) throw new Error(error?.message || 'Sign up failed');
-    this.userId = data.user.id;
-    return { id: data.user.id, email: data.user.email ?? email };
-  }
-
-  async signOut(): Promise<void> {
-    await this.client.auth.signOut();
-    this.userId = null;
   }
 
   private requireUser(): string {

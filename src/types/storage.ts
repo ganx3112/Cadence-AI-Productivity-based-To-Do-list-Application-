@@ -37,12 +37,6 @@ export interface ExportBundle {
 
 export type StorageBackendType = 'indexeddb' | 'supabase';
 
-export interface SupabaseConfig {
-  url: string;
-  anonKey: string;
-  enabled: boolean;
-}
-
 export interface AuthUser {
   id: string;
   email: string;

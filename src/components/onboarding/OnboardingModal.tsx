@@ -23,7 +23,7 @@ export const OnboardingModal: React.FC = () => {
             <div>
               <div className="font-semibold text-[var(--text-primary)]">AI Woven Everywhere</div>
               <div className="text-[var(--text-muted)]">
-                Natural-language quick add, 1-click task breakdown, daily auto-planning, and diff-based Smart Reschedule. Works offline with our Heuristic Engine, or connect Ollama / your own Gemini key.
+                Natural-language quick add, 1-click task breakdown, daily auto-planning, and diff-based Smart Reschedule. Works offline with our Heuristic Engine, or connect Ollama / Gemini via environment configuration.
               </div>
             </div>
           </div>

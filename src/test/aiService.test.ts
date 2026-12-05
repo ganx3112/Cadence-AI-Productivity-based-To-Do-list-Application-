@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSeedWorkspace } from '../data/seedData';
-import { AIService } from '../services/ai/AIService';
+import { AIService, loadAISettings } from '../services/ai/AIService';
 import type { AISettings } from '../types/ai';
 import { toLocalDateKey } from '../utils/dates';
 
@@ -11,6 +11,7 @@ describe('AIService across all 3 providers + fallback', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   it('generates daily plan, breakdown, smart reschedule diff, and insights with Heuristic provider', async () => {
@@ -18,7 +19,6 @@ describe('AIService across all 3 providers + fallback', () => {
       preferredProvider: 'heuristic',
       ollamaUrl: 'http://localhost:11434',
       ollamaModel: 'llama3.2',
-      geminiApiKey: '',
       geminiModel: 'gemini-2.5-flash',
       autoSuggestOnNewTask: true,
     };
@@ -86,7 +86,6 @@ describe('AIService across all 3 providers + fallback', () => {
       preferredProvider: 'ollama',
       ollamaUrl: 'http://localhost:11434',
       ollamaModel: 'llama3.2',
-      geminiApiKey: '',
       geminiModel: 'gemini-2.5-flash',
       autoSuggestOnNewTask: true,
     };
@@ -114,11 +113,11 @@ describe('AIService across all 3 providers + fallback', () => {
   });
 
   it('uses Gemini when API key valid and falls back to Heuristic on HTTP 429 rate limit', async () => {
+    vi.stubEnv('VITE_GEMINI_API_KEY', 'test-key-123');
     const settings: AISettings = {
       preferredProvider: 'gemini',
       ollamaUrl: 'http://localhost:11434',
       ollamaModel: 'llama3.2',
-      geminiApiKey: 'test-key-123',
       geminiModel: 'gemini-2.5-flash',
       autoSuggestOnNewTask: true,
     };
@@ -146,5 +145,21 @@ describe('AIService across all 3 providers + fallback', () => {
     const rateLimitRes = await ai.breakDownTask(seed.tasks[0], settings);
     expect(rateLimitRes.providerUsed).toBe('heuristic');
     expect(rateLimitRes.fallbackReason).toContain('rate limit');
+  });
+
+  it('falls back to Heuristic when VITE_GEMINI_API_KEY is unset and ignores legacy localStorage keys', async () => {
+    vi.stubEnv('VITE_GEMINI_API_KEY', '');
+    localStorage.setItem(
+      'cadence_ai_settings',
+      JSON.stringify({ preferredProvider: 'gemini', geminiApiKey: 'leaked-legacy-key' })
+    );
+
+    const loaded = loadAISettings();
+    expect(loaded.preferredProvider).toBe('gemini');
+    expect('geminiApiKey' in loaded).toBe(false);
+
+    const res = await ai.breakDownTask(seed.tasks[0], loaded);
+    expect(res.providerUsed).toBe('heuristic');
+    expect(res.fallbackReason).toContain('not configured in environment');
   });
 });

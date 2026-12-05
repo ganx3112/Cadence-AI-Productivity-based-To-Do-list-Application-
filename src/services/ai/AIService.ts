@@ -16,12 +16,15 @@ import { OllamaAIProvider } from './OllamaAIProvider';
 
 const AI_SETTINGS_KEY = 'cadence_ai_settings';
 
+export function isGeminiConfigured(): boolean {
+  return Boolean((import.meta.env.VITE_GEMINI_API_KEY ?? '').trim());
+}
+
 export function getDefaultAISettings(): AISettings {
   return {
     preferredProvider: 'heuristic',
     ollamaUrl: import.meta.env.VITE_OLLAMA_URL || 'http://localhost:11434',
     ollamaModel: 'llama3.2',
-    geminiApiKey: '',
     geminiModel: 'gemini-2.5-flash',
     autoSuggestOnNewTask: true,
   };
@@ -32,14 +35,28 @@ export function loadAISettings(): AISettings {
   try {
     const raw = localStorage.getItem(AI_SETTINGS_KEY);
     if (!raw) return defaults;
-    return { ...defaults, ...(JSON.parse(raw) as Partial<AISettings>) };
+    const parsed = JSON.parse(raw) as Partial<AISettings>;
+    return {
+      preferredProvider: parsed.preferredProvider ?? defaults.preferredProvider,
+      ollamaUrl: parsed.ollamaUrl ?? defaults.ollamaUrl,
+      ollamaModel: parsed.ollamaModel ?? defaults.ollamaModel,
+      geminiModel: parsed.geminiModel ?? defaults.geminiModel,
+      autoSuggestOnNewTask: parsed.autoSuggestOnNewTask ?? defaults.autoSuggestOnNewTask,
+    };
   } catch {
     return defaults;
   }
 }
 
 export function saveAISettings(settings: AISettings): void {
-  localStorage.setItem(AI_SETTINGS_KEY, JSON.stringify(settings));
+  const safeSettings: AISettings = {
+    preferredProvider: settings.preferredProvider,
+    ollamaUrl: settings.ollamaUrl,
+    ollamaModel: settings.ollamaModel,
+    geminiModel: settings.geminiModel,
+    autoSuggestOnNewTask: settings.autoSuggestOnNewTask,
+  };
+  localStorage.setItem(AI_SETTINGS_KEY, JSON.stringify(safeSettings));
 }
 
 export class AIService {
@@ -49,8 +66,8 @@ export class AIService {
     if (settings.preferredProvider === 'ollama') {
       return new OllamaAIProvider(settings.ollamaUrl, settings.ollamaModel);
     }
-    if (settings.preferredProvider === 'gemini' && settings.geminiApiKey.trim()) {
-      return new GeminiAIProvider(settings.geminiApiKey, settings.geminiModel);
+    if (settings.preferredProvider === 'gemini' && isGeminiConfigured()) {
+      return new GeminiAIProvider(settings.geminiModel);
     }
     return this.heuristic;
   }
@@ -68,8 +85,8 @@ export class AIService {
         data,
         providerUsed: 'heuristic',
         fallbackReason:
-          settings.preferredProvider === 'gemini' && !settings.geminiApiKey.trim()
-            ? 'No Gemini API key configured — using Offline Heuristic Engine'
+          settings.preferredProvider === 'gemini' && !isGeminiConfigured()
+            ? 'Gemini API key is not configured in environment — using Offline Heuristic Engine'
             : undefined,
         latencyMs: Math.round(performance.now() - start),
       };
