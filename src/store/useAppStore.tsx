@@ -369,7 +369,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const pushToast = useCallback((message: string, canUndo = false) => {
     const id = createId();
-    setToasts((prev) => [...prev.slice(-3), { id, message, canUndo }]);
+    setToasts((prev) => {
+      if (prev.some((t) => t.message === message)) return prev;
+      return [...prev.slice(-3), { id, message, canUndo }];
+    });
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 4500);
@@ -1020,7 +1023,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const updatePreferences = useCallback(
     async (patch: Partial<UserPreferences>) => {
-      const next = { ...snapshotRef.current.preferences, ...patch };
+      const current = snapshotRef.current.preferences;
+      const hasAnyChange = (Object.keys(patch) as Array<keyof UserPreferences>).some(
+        (key) => patch[key] !== current[key]
+      );
+      if (!hasAnyChange) return;
+
+      const next = { ...current, ...patch };
       setSnapshot((prev) => ({ ...prev, preferences: next }));
 
       const hasThemeChange =

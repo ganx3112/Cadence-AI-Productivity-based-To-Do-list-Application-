@@ -132,4 +132,12 @@ describe('User-scoped cache, theme & icon persistence, and non-destructive sync'
     await expect(repo.loadSnapshot('uid-123')).rejects.toThrow('Network timeout');
     vi.doUnmock('../services/supabase');
   });
+
+  it('validates Supabase project URLs strictly (https:// and .supabase.co)', async () => {
+    const { isValidSupabaseProjectUrl } = await import('../lib/supabase');
+    expect(isValidSupabaseProjectUrl('https://abcdefg.supabase.co')).toBe(true);
+    expect(isValidSupabaseProjectUrl('http://abcdefg.supabase.co')).toBe(false);
+    expect(isValidSupabaseProjectUrl('http://localhost:54321')).toBe(false);
+    expect(isValidSupabaseProjectUrl('')).toBe(false);
+  });
 });

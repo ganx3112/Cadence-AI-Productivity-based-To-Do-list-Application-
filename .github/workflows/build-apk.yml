@@ -37,6 +37,16 @@ jobs:
       - name: Generate OTA version
         run: echo "OTA_VERSION=1.0.${{ github.run_number }}" >> "$GITHUB_ENV"
 
+      - name: Verify required Supabase build secrets
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "${VITE_SUPABASE_URL:-}" ] || [ -z "${VITE_SUPABASE_ANON_KEY:-}" ]; then
+            echo "ERROR: VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY GitHub Secrets must be set and non-empty."
+            exit 1
+          fi
+
       - name: Build web bundle
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}

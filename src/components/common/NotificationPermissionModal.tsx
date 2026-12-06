@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { AlertCircle, Bell, Clock, Loader2, ShieldAlert, Timer } from 'lucide-react';
@@ -14,6 +14,7 @@ import { Modal } from './Modal';
 
 export const NotificationPermissionModal: React.FC = () => {
   const {
+    snapshot,
     notificationPromptOpen,
     setNotificationPromptOpen,
     updatePreferences,
@@ -23,9 +24,14 @@ export const NotificationPermissionModal: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [deniedState, setDeniedState] = useState(false);
   const [exactAlarmMissing, setExactAlarmMissing] = useState(false);
+  const grantedHandledRef = useRef(false);
 
   useEffect(() => {
-    if (!notificationPromptOpen || !Capacitor.isNativePlatform()) return;
+    if (!notificationPromptOpen) {
+      grantedHandledRef.current = false;
+      return;
+    }
+    if (!Capacitor.isNativePlatform()) return;
 
     let cancelled = false;
     const refreshStatus = async () => {
@@ -36,9 +42,15 @@ export const NotificationPermissionModal: React.FC = () => {
       setExactAlarmMissing(!exact);
       if (state === 'granted') {
         await ensureNativeNotificationChannel();
-        await updatePreferences({ notificationsEnabled: true });
-        setNotificationPromptOpen(false);
-        pushToast('Notifications enabled');
+        if (!grantedHandledRef.current) {
+          grantedHandledRef.current = true;
+          const alreadyEnabled = snapshot.preferences.notificationsEnabled;
+          if (!alreadyEnabled) {
+            await updatePreferences({ notificationsEnabled: true });
+            pushToast('Notifications enabled');
+          }
+          setNotificationPromptOpen(false);
+        }
       } else {
         setDeniedState(state === 'denied');
       }
@@ -56,17 +68,28 @@ export const NotificationPermissionModal: React.FC = () => {
       cancelled = true;
       void listenerPromise.then((handle) => handle.remove());
     };
-  }, [notificationPromptOpen, pushToast, setNotificationPromptOpen, updatePreferences]);
+  }, [
+    notificationPromptOpen,
+    pushToast,
+    setNotificationPromptOpen,
+    snapshot.preferences.notificationsEnabled,
+    updatePreferences,
+  ]);
 
   const handleEnable = async () => {
     setBusy(true);
     try {
       const result = await requestNativeNotificationPermission();
       if (result === 'granted') {
-        await updatePreferences({ notificationsEnabled: true });
+        if (!grantedHandledRef.current) {
+          grantedHandledRef.current = true;
+          if (!snapshot.preferences.notificationsEnabled) {
+            await updatePreferences({ notificationsEnabled: true });
+            pushToast('Notifications enabled');
+          }
+        }
         setNotificationPromptOpen(false);
         setDeniedState(false);
-        pushToast('Notifications enabled');
       } else {
         setDeniedState(true);
       }

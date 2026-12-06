@@ -1,18 +1,1 @@
-import { Capacitor } from '@capacitor/core';
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-
-const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL ?? '').trim();
-const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim();
-
-export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
-
-export const supabase: SupabaseClient | null = isSupabaseConfigured
-  ? createClient(supabaseUrl, supabaseAnonKey, {
-      auth: {
-        flowType: 'pkce',
-        persistSession: true,
-        autoRefreshToken: true,
-        detectSessionInUrl: !Capacitor.isNativePlatform(),
-      },
-    })
-  : null;
+export { isSupabaseConfigured, isValidSupabaseProjectUrl, supabase } from '../lib/supabase';
