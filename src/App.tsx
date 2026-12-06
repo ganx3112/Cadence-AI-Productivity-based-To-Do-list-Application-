@@ -20,6 +20,7 @@ import { BrainDumpModal } from './components/ai/BrainDumpModal';
 import { SmartRescheduleModal } from './components/ai/SmartRescheduleModal';
 import { AuthPage } from './components/auth/AuthPage';
 import { CadenceLogo } from './components/common/CadenceLogo';
+import { NotificationPermissionModal } from './components/common/NotificationPermissionModal';
 import { ToastStack } from './components/common/ToastStack';
 import { CommandPalette } from './components/layout/CommandPalette';
 import { NotificationsPopover } from './components/layout/NotificationsPopover';
@@ -443,6 +444,7 @@ const AppShell: React.FC = () => {
       />
       <ShortcutCheatSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       <OnboardingModal />
+      <NotificationPermissionModal />
       <BulkActionsBar />
       <ToastStack />
     </div>

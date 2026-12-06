@@ -2,10 +2,17 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { App as CapacitorApp } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
 import { Capacitor } from '@capacitor/core';
+import { LocalNotifications } from '@capacitor/local-notifications';
 import { createEmptyWorkspace, createSeedWorkspace, getDefaultPreferences } from '../data/seedData';
 import { createActiveRepository } from '../repositories/RepositoryManager';
 import { loadAISettings, saveAISettings } from '../services/ai/AIService';
-import { playGentleChime, triggerBrowserNotification } from '../services/notifications';
+import {
+  ensureNativeNotificationChannel,
+  getNativeNotificationPermissionState,
+  playGentleChime,
+  syncTaskReminderNotifications,
+  triggerBrowserNotification,
+} from '../services/notifications';
 import { isSupabaseConfigured, supabase } from '../services/supabase';
 import type { AISettings, ProposedTaskAction } from '../types/ai';
 import type {
@@ -53,12 +60,14 @@ interface AppContextValue {
   selectedTaskIds: string[];
   searchQuery: string;
   toasts: ToastMessage[];
+  notificationPromptOpen: boolean;
   canUndo: boolean;
   canRedo: boolean;
 
   setActiveNav: (view: ActiveNavView) => void;
   setSelectedTaskId: (id: string | null) => void;
   setSearchQuery: (q: string) => void;
+  setNotificationPromptOpen: (open: boolean) => void;
   toggleTaskSelection: (id: string) => void;
   clearTaskSelection: () => void;
   selectAllTasks: (ids: string[]) => void;
@@ -174,11 +183,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [notificationPromptOpen, setNotificationPromptOpen] = useState(false);
 
   const undoStack = useRef<HistorySnapshot[]>([]);
   const redoStack = useRef<HistorySnapshot[]>([]);
   const [historyVersion, setHistoryVersion] = useState(0);
   const firedRemindersRef = useRef<Set<string>>(new Set());
+  const promptedNotifsRef = useRef(false);
 
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
@@ -418,6 +429,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => media?.removeEventListener?.('change', applyMode);
   }, [snapshot.preferences]);
 
+  // Native Android notification setup, auto-prompt, and tap-to-open handler
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform() || loading || activeNav.kind === 'login') return;
+    let cancelled = false;
+
+    const initNativeNotifications = async () => {
+      const state = await getNativeNotificationPermissionState();
+      if (cancelled) return;
+      if (state === 'granted') {
+        await ensureNativeNotificationChannel();
+      } else if (!promptedNotifsRef.current) {
+        promptedNotifsRef.current = true;
+        setNotificationPromptOpen(true);
+      }
+    };
+
+    void initNativeNotifications();
+
+    const actionListener = LocalNotifications.addListener(
+      'localNotificationActionPerformed',
+      (action) => {
+        const taskId = action.notification?.extra?.taskId;
+        if (typeof taskId === 'string' && taskId) {
+          setSelectedTaskId(taskId);
+        }
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      void actionListener.then((handle) => handle.remove());
+    };
+  }, [activeNav.kind, loading]);
+
+  // Keep native Android scheduled task reminders synced whenever tasks or notification preference change
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform() || !repo) return;
+    void syncTaskReminderNotifications(
+      snapshot.tasks,
+      snapshot.preferences.notificationsEnabled
+    );
+  }, [repo, snapshot.preferences.notificationsEnabled, snapshot.tasks]);
+
   // Background reminder checker (every 30s)
   useEffect(() => {
     if (!repo) return;
@@ -451,7 +505,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }));
           void repo.saveNotification(notif);
           if (snapshotRef.current.preferences.notificationsEnabled) {
-            void triggerBrowserNotification(notif.title, notif.message);
+            if (!Capacitor.isNativePlatform()) {
+              void triggerBrowserNotification(notif.title, notif.message);
+            }
             playGentleChime();
           }
         }
@@ -1169,12 +1225,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       selectedTaskIds,
       searchQuery,
       toasts,
+      notificationPromptOpen,
       canUndo: undoStack.current.length > 0 && historyVersion >= 0,
       canRedo: redoStack.current.length > 0 && historyVersion >= 0,
 
       setActiveNav,
       setSelectedTaskId,
       setSearchQuery,
+      setNotificationPromptOpen,
       toggleTaskSelection,
       clearTaskSelection,
       selectAllTasks,
@@ -1248,6 +1306,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       selectedTaskIds,
       searchQuery,
       toasts,
+      notificationPromptOpen,
       historyVersion,
       setActiveNav,
       toggleTaskSelection,

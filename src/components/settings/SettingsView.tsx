@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
   ArrowDown,
   ArrowUp,
@@ -19,7 +20,11 @@ import {
 import { ATTACHMENT_LIMITS } from '../../repositories/IDataRepository';
 import { isGeminiConfigured } from '../../services/ai/AIService';
 import { OllamaAIProvider } from '../../services/ai/OllamaAIProvider';
-import { requestNotificationPermission } from '../../services/notifications';
+import {
+  ensureNativeNotificationChannel,
+  getNativeNotificationPermissionState,
+  requestNotificationPermission,
+} from '../../services/notifications';
 import { useAppStore } from '../../store/useAppStore';
 import type { AIProviderType } from '../../types/ai';
 import type {
@@ -48,6 +53,7 @@ export const SettingsView: React.FC = () => {
     repo,
     updatePreferences,
     updateAISettings,
+    setNotificationPromptOpen,
     exportWorkspace,
     importWorkspace,
     createTask,
@@ -118,6 +124,18 @@ export const SettingsView: React.FC = () => {
 
   const handleToggleNotifications = async () => {
     if (!prefs.notificationsEnabled) {
+      if (Capacitor.isNativePlatform()) {
+        const permState = await getNativeNotificationPermissionState();
+        if (permState === 'granted') {
+          await ensureNativeNotificationChannel();
+          await updatePreferences({ notificationsEnabled: true });
+          pushToast('Notifications enabled');
+        } else {
+          setNotificationPromptOpen(true);
+        }
+        return;
+      }
+
       const perm = await requestNotificationPermission();
       if (perm === 'granted') {
         await updatePreferences({ notificationsEnabled: true });

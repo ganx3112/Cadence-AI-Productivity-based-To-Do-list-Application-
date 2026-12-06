@@ -1,6 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
 import { Coffee, Pause, Play, RotateCcw, SkipForward, Timer } from 'lucide-react';
-import { playGentleChime, triggerBrowserNotification } from '../../services/notifications';
+import {
+  cancelPomodoroNotification,
+  playGentleChime,
+  schedulePomodoroNotification,
+  triggerBrowserNotification,
+} from '../../services/notifications';
 import { useAppStore } from '../../store/useAppStore';
 import { toLocalDateKey } from '../../utils/dates';
 
@@ -18,6 +25,9 @@ export const FocusPomodoroView: React.FC = () => {
   );
   const [cyclesDone, setCyclesDone] = useState(0);
   const sessionStartRef = useRef<string | null>(null);
+  const endTimeRef = useRef<number | null>(null);
+  const finishingRef = useRef(false);
+  const completePhaseRef = useRef<(completedByTimer?: boolean) => Promise<void>>(async () => {});
 
   const durationForMode = (m: TimerMode) => {
     if (m === 'work') return pom.workMinutes * 60;
@@ -31,63 +41,122 @@ export const FocusPomodoroView: React.FC = () => {
     }
   }, [pom.workMinutes, pom.shortBreakMinutes, pom.longBreakMinutes]);
 
-  const completePhase = async () => {
+  const completePhase = async (completedByTimer = false) => {
+    if (finishingRef.current) return;
+    finishingRef.current = true;
+    const scheduledEndMs = endTimeRef.current;
+    endTimeRef.current = null;
     setRunning(false);
+
     const completedAt = new Date().toISOString();
     const mins = Math.round(durationForMode(mode) / 60);
 
-    await recordFocusSession({
-      taskId: selectedTaskId || null,
-      mode,
-      durationMinutes: mins,
-      startedAt: sessionStartRef.current ?? completedAt,
-      completedAt,
-    });
-    sessionStartRef.current = null;
+    try {
+      await recordFocusSession({
+        taskId: selectedTaskId || null,
+        mode,
+        durationMinutes: mins,
+        startedAt: sessionStartRef.current ?? completedAt,
+        completedAt,
+      });
+      sessionStartRef.current = null;
 
-    if (pom.soundEnabled) playGentleChime();
-    if (snapshot.preferences.notificationsEnabled) {
-      void triggerBrowserNotification(
-        mode === 'work' ? 'Focus session complete!' : 'Break finished!',
-        mode === 'work' ? 'Time for a well-earned break.' : 'Ready for your next focus sprint?'
-      );
-    }
+      if (pom.soundEnabled) playGentleChime();
+      if (snapshot.preferences.notificationsEnabled) {
+        const alreadyFiredInBackground =
+          Capacitor.isNativePlatform() &&
+          completedByTimer &&
+          scheduledEndMs !== null &&
+          Date.now() - scheduledEndMs > 2000;
 
-    if (mode === 'work') {
-      const nextCycles = cyclesDone + 1;
-      setCyclesDone(nextCycles);
-      const nextMode: TimerMode =
-        nextCycles % pom.cyclesBeforeLongBreak === 0 ? 'long_break' : 'short_break';
-      setMode(nextMode);
-      setSecondsLeft(durationForMode(nextMode));
-      pushToast(`Logged ${mins}m focus session! Starting ${nextMode.replace('_', ' ')}.`);
-      if (pom.autoStartNext) setRunning(true);
-    } else {
-      setMode('work');
-      setSecondsLeft(durationForMode('work'));
-      pushToast('Break complete — ready to focus.');
-      if (pom.autoStartNext) setRunning(true);
+        if (!alreadyFiredInBackground) {
+          await cancelPomodoroNotification();
+          void triggerBrowserNotification(
+            mode === 'work' ? 'Focus session complete!' : 'Break finished!',
+            mode === 'work' ? 'Time for a well-earned break.' : 'Ready for your next focus sprint?'
+          );
+        }
+      } else {
+        await cancelPomodoroNotification();
+      }
+
+      if (mode === 'work') {
+        const nextCycles = cyclesDone + 1;
+        setCyclesDone(nextCycles);
+        const nextMode: TimerMode =
+          nextCycles % pom.cyclesBeforeLongBreak === 0 ? 'long_break' : 'short_break';
+        setMode(nextMode);
+        setSecondsLeft(durationForMode(nextMode));
+        pushToast(`Logged ${mins}m focus session! Starting ${nextMode.replace('_', ' ')}.`);
+        if (pom.autoStartNext) setRunning(true);
+      } else {
+        setMode('work');
+        setSecondsLeft(durationForMode('work'));
+        pushToast('Break complete — ready to focus.');
+        if (pom.autoStartNext) setRunning(true);
+      }
+    } finally {
+      finishingRef.current = false;
     }
   };
+  completePhaseRef.current = completePhase;
 
   useEffect(() => {
-    if (!running) return;
+    if (!running) {
+      endTimeRef.current = null;
+      void cancelPomodoroNotification();
+      return;
+    }
+
     if (!sessionStartRef.current) {
       sessionStartRef.current = new Date().toISOString();
     }
-    const id = window.setInterval(() => {
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          void completePhase();
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [running, mode, selectedTaskId, cyclesDone]);
+
+    const targetEnd = Date.now() + secondsLeft * 1000;
+    endTimeRef.current = targetEnd;
+
+    if (snapshot.preferences.notificationsEnabled) {
+      void schedulePomodoroNotification(mode, new Date(targetEnd));
+    }
+
+    const syncRemaining = () => {
+      if (!endTimeRef.current) return;
+      const remaining = Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000));
+      setSecondsLeft(remaining);
+      if (remaining <= 0) {
+        void completePhaseRef.current(true);
+      }
+    };
+
+    const id = window.setInterval(syncRemaining, 1000);
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncRemaining();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    const nativeStateListener = Capacitor.isNativePlatform()
+      ? CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+          if (isActive) syncRemaining();
+        })
+      : null;
+
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisibility);
+      void nativeStateListener?.then((handle) => handle.remove());
+    };
+  }, [running, mode, snapshot.preferences.notificationsEnabled]);
+
+  useEffect(() => {
+    return () => {
+      void cancelPomodoroNotification();
+    };
+  }, []);
 
   const switchMode = (next: TimerMode) => {
+    endTimeRef.current = null;
+    void cancelPomodoroNotification();
     setRunning(false);
     setMode(next);
     setSecondsLeft(durationForMode(next));
@@ -95,6 +164,8 @@ export const FocusPomodoroView: React.FC = () => {
   };
 
   const reset = () => {
+    endTimeRef.current = null;
+    void cancelPomodoroNotification();
     setRunning(false);
     setSecondsLeft(durationForMode(mode));
     sessionStartRef.current = null;
