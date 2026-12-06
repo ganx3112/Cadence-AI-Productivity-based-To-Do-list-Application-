@@ -10,10 +10,12 @@ import {
   Download,
   Flame,
   Info,
+  Loader2,
   LogOut,
   Navigation,
   Palette,
   PlusSquare,
+  RefreshCw,
   Sliders,
   Sparkles,
   Smartphone,
@@ -31,6 +33,12 @@ import {
   requestNotificationPermission,
   triggerBrowserNotification,
 } from '../../services/notifications';
+import {
+  checkForOtaUpdate,
+  DEFAULT_APP_VERSION,
+  dispatchOtaUpdateAvailable,
+  getCurrentInstalledVersion,
+} from '../../services/otaUpdater';
 import { useAppStore } from '../../store/useAppStore';
 import type {
   AppIconId,
@@ -100,6 +108,14 @@ export const SettingsView: React.FC = () => {
   const [page, setPage] = useState<SettingsPage>('root');
   const [attachBytes, setAttachBytes] = useState(0);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [installedVersion, setInstalledVersion] = useState<string>(
+    (import.meta.env.VITE_APP_VERSION ?? '').trim() || DEFAULT_APP_VERSION
+  );
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateCheckStatus, setUpdateCheckStatus] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   // Account editor draft state
   const [editName, setEditName] = useState(profile.name);
@@ -117,6 +133,46 @@ export const SettingsView: React.FC = () => {
       void repo.getTotalAttachmentBytes().then(setAttachBytes);
     }
   }, [repo, snapshot.tasks]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getCurrentInstalledVersion().then((ver) => {
+      if (!cancelled) setInstalledVersion(ver);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleCheckForUpdates = async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    setUpdateCheckStatus(null);
+    try {
+      const result = await checkForOtaUpdate();
+      setInstalledVersion(result.currentVersion);
+      if (result.status === 'update-available') {
+        setUpdateCheckStatus({
+          kind: 'success',
+          text: `Update available: v${result.remoteVersion}`,
+        });
+        dispatchOtaUpdateAvailable({
+          currentVersion: result.currentVersion,
+          remoteVersion: result.remoteVersion,
+          url: result.url,
+        });
+      } else if (result.status === 'up-to-date') {
+        const msg = `You're on the latest version (v${result.currentVersion}).`;
+        setUpdateCheckStatus({ kind: 'success', text: msg });
+        pushToast(msg);
+      } else {
+        setUpdateCheckStatus({ kind: 'error', text: result.errorMessage });
+        pushToast(result.errorMessage);
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   useEffect(() => {
     if (page === 'account') {
@@ -990,9 +1046,36 @@ export const SettingsView: React.FC = () => {
           subtitle="Free-forever AI Productivity & Personal Planner"
         />
         <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-3 text-sm text-[var(--text-secondary)]">
-          <div className="font-semibold text-[var(--text-primary)]">
-            Version: {import.meta.env.VITE_APP_VERSION || '1.0.0'}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-semibold text-[var(--text-primary)]">
+              Version: v{installedVersion}
+            </div>
+            <button
+              type="button"
+              disabled={checkingUpdate}
+              onClick={() => void handleCheckForUpdates()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-55"
+            >
+              {checkingUpdate ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
+              {checkingUpdate ? 'Checking...' : 'Check for Updates'}
+            </button>
           </div>
+          {updateCheckStatus && (
+            <p
+              role="status"
+              className={`rounded-xl px-3 py-2 text-xs font-medium ${
+                updateCheckStatus.kind === 'error'
+                  ? 'border border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-300'
+                  : 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+              }`}
+            >
+              {updateCheckStatus.text}
+            </p>
+          )}
           {page === 'about' ? (
             <p>
               Cadence combines fast Inbox task capture, Google Calendar integration, routine-aware AI coaching, habit streaks, and Pomodoro focus sprints—100% free with zero paywalls.
@@ -1122,9 +1205,49 @@ export const SettingsView: React.FC = () => {
             label="Backup & Export"
             onClick={() => setPage('backup')}
           />
+          <button
+            type="button"
+            disabled={checkingUpdate}
+            onClick={() => void handleCheckForUpdates()}
+            className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-[var(--bg-elevated)]/60 disabled:opacity-60"
+          >
+            <div className="flex items-center gap-3.5">
+              <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--bg-elevated)]">
+                {checkingUpdate ? (
+                  <Loader2 className="h-5 w-5 animate-spin text-[var(--accent)]" />
+                ) : (
+                  <RefreshCw className="h-5 w-5 text-[var(--accent)]" />
+                )}
+              </span>
+              <div>
+                <div className="text-[16px] font-medium text-[var(--text-primary)]">
+                  Check for Updates
+                </div>
+                <div className="text-xs text-[var(--text-muted)]">
+                  Current version: v{installedVersion}
+                </div>
+              </div>
+            </div>
+            <span className="text-sm font-semibold text-[var(--accent)]">
+              {checkingUpdate ? 'Checking...' : 'Check'}
+            </span>
+          </button>
+          {updateCheckStatus && (
+            <div
+              role="status"
+              className={`px-4 py-2.5 text-xs font-medium ${
+                updateCheckStatus.kind === 'error'
+                  ? 'bg-red-500/10 text-red-600 dark:text-red-300'
+                  : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+              }`}
+            >
+              {updateCheckStatus.text}
+            </div>
+          )}
           <SettingsRow
             icon={<Info className="h-5 w-5 text-sky-500" />}
             label="About"
+            value={`v${installedVersion}`}
             onClick={() => setPage('about')}
           />
           <SettingsRow

@@ -2,27 +2,16 @@ import React, { useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 import { AlertCircle, Download, Loader2, RefreshCw } from 'lucide-react';
+import {
+  checkForOtaUpdate,
+  OTA_MANIFEST_URL,
+  OTA_UPDATE_EVENT,
+  OTA_VERSION_STORAGE_KEY,
+  type RemoteVersionManifest,
+} from '../../services/otaUpdater';
 import { Modal } from './Modal';
 
-export const OTA_VERSION_STORAGE_KEY = 'cadence_ota_version';
-export const OTA_MANIFEST_URL =
-  'https://github.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/releases/latest/download/version.json';
-
-interface RemoteVersionManifest {
-  version: string;
-  url: string;
-}
-
-function isRemoteVersionManifest(value: unknown): value is RemoteVersionManifest {
-  if (!value || typeof value !== 'object') return false;
-  const obj = value as Record<string, unknown>;
-  return (
-    typeof obj.version === 'string' &&
-    obj.version.trim().length > 0 &&
-    typeof obj.url === 'string' &&
-    obj.url.trim().length > 0
-  );
-}
+export { OTA_MANIFEST_URL, OTA_VERSION_STORAGE_KEY };
 
 export const UpdateModal: React.FC = () => {
   const [open, setOpen] = useState(false);
@@ -33,49 +22,45 @@ export const UpdateModal: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
+    const onManualUpdate = (evt: Event) => {
+      const custom = evt as CustomEvent<{
+        currentVersion: string;
+        remoteVersion: string;
+        url: string;
+      }>;
+      if (!custom.detail?.remoteVersion || !custom.detail?.url) return;
+      setCurrentVersion(custom.detail.currentVersion);
+      setRemoteData({
+        version: custom.detail.remoteVersion,
+        url: custom.detail.url,
+      });
+      setErrorMsg(null);
+      setOpen(true);
+    };
+
+    window.addEventListener(OTA_UPDATE_EVENT, onManualUpdate);
+    return () => {
+      window.removeEventListener(OTA_UPDATE_EVENT, onManualUpdate);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
 
     let cancelled = false;
 
-    const checkForUpdate = async () => {
-      try {
-        const builtinVersion = (import.meta.env.VITE_APP_VERSION ?? '').trim();
-        let activeVersion = localStorage.getItem(OTA_VERSION_STORAGE_KEY) ?? '';
-
-        try {
-          const current = await CapacitorUpdater.current();
-          if (current?.bundle?.id === 'builtin' && builtinVersion) {
-            activeVersion = builtinVersion;
-            localStorage.setItem(OTA_VERSION_STORAGE_KEY, builtinVersion);
-          } else if (!activeVersion && current?.bundle?.version && current.bundle.version !== 'builtin') {
-            activeVersion = current.bundle.version;
-            localStorage.setItem(OTA_VERSION_STORAGE_KEY, activeVersion);
-          }
-        } catch {
-          // ignore if native current() lookup fails
-        }
-
-        if (!activeVersion && builtinVersion) {
-          activeVersion = builtinVersion;
-          localStorage.setItem(OTA_VERSION_STORAGE_KEY, builtinVersion);
-        }
-
-        const res = await fetch(OTA_MANIFEST_URL, { cache: 'no-store' });
-        if (!res.ok) return;
-        const json: unknown = await res.json();
-        if (!isRemoteVersionManifest(json) || cancelled) return;
-
-        if (json.version.trim() !== activeVersion.trim()) {
-          setCurrentVersion(activeVersion);
-          setRemoteData({ version: json.version.trim(), url: json.url.trim() });
-          setOpen(true);
-        }
-      } catch {
-        // Silently ignore offline or manifest fetch errors
+    const runCheck = async () => {
+      const result = await checkForOtaUpdate();
+      if (cancelled) return;
+      if (result.status === 'update-available') {
+        setCurrentVersion(result.currentVersion);
+        setRemoteData({ version: result.remoteVersion, url: result.url });
+        setErrorMsg(null);
+        setOpen(true);
       }
     };
 
-    void checkForUpdate();
+    void runCheck();
 
     return () => {
       cancelled = true;
@@ -121,13 +106,17 @@ export const UpdateModal: React.FC = () => {
     }
   };
 
+  const modalTitle = remoteData
+    ? `Update Available (v${remoteData.version})`
+    : 'Update Available';
+
   return (
     <Modal
       open={open}
       onClose={() => {
         if (!downloading) setOpen(false);
       }}
-      title="New Update Available"
+      title={modalTitle}
       subtitle="A newer version of Cadence is ready to install."
       maxWidth="max-w-md"
     >
@@ -138,12 +127,10 @@ export const UpdateModal: React.FC = () => {
           </div>
           <div className="space-y-1">
             <div className="font-semibold text-[var(--text-primary)]">
-              Version {remoteData?.version}
+              Version v{remoteData?.version}
             </div>
             <p className="text-[var(--text-muted)]">
-              {currentVersion
-                ? `Installed version: ${currentVersion}. `
-                : ''}
+              {currentVersion ? `Installed version: v${currentVersion}. ` : ''}
               Update now to get the latest improvements and fixes without reinstalling the APK.
             </p>
           </div>
@@ -190,7 +177,7 @@ export const UpdateModal: React.FC = () => {
             type="button"
             disabled={downloading || !remoteData}
             onClick={() => void handleUpdateNow()}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-55"
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 font-semibold text-[var(--accent-contrast)] hover:bg-[var(--accent-hover)] disabled:opacity-55"
           >
             {downloading ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />

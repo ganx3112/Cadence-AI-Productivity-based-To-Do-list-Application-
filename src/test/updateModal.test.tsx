@@ -2,6 +2,8 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Capacitor } from '@capacitor/core';
 
+const mockHttpGet = vi.hoisted(() => vi.fn());
+
 const mockUpdater = vi.hoisted(() => ({
   notifyAppReady: vi.fn(),
   current: vi.fn(),
@@ -10,6 +12,17 @@ const mockUpdater = vi.hoisted(() => ({
   reload: vi.fn(),
   addListener: vi.fn(),
 }));
+
+vi.mock('@capacitor/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@capacitor/core')>();
+  return {
+    ...actual,
+    CapacitorHttp: {
+      ...actual.CapacitorHttp,
+      get: mockHttpGet,
+    },
+  };
+});
 
 vi.mock('@capgo/capacitor-updater', () => ({
   CapacitorUpdater: mockUpdater,
@@ -20,11 +33,15 @@ import {
   OTA_VERSION_STORAGE_KEY,
   UpdateModal,
 } from '../components/common/UpdateModal';
+import { SettingsView } from '../components/settings/SettingsView';
+import { isNewerVersion } from '../services/otaUpdater';
+import { AppProvider } from '../store/useAppStore';
 
 describe('UpdateModal OTA flow', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    mockHttpGet.mockReset();
     mockUpdater.notifyAppReady.mockResolvedValue({});
     mockUpdater.current.mockResolvedValue({ bundle: { id: 'builtin', version: 'builtin' } });
     mockUpdater.download.mockResolvedValue({ id: 'bundle-2', version: '1.0.2' });
@@ -39,28 +56,42 @@ describe('UpdateModal OTA flow', () => {
     vi.restoreAllMocks();
   });
 
-  it('shows New Update Available when remote version differs and triggers download, set, and reload', async () => {
+  it('compares semantic version strings accurately', () => {
+    expect(isNewerVersion('1.0.2', '1.0.1')).toBe(true);
+    expect(isNewerVersion('1.0.10', '1.0.2')).toBe(true);
+    expect(isNewerVersion('v1.0.3', '1.0.2')).toBe(true);
+    expect(isNewerVersion('1.0.2', '1.0.2')).toBe(false);
+    expect(isNewerVersion('1.0.1', '1.0.2')).toBe(false);
+  });
+
+  it('uses CapacitorHttp.get with cache-buster and triggers download, set, and reload when newer version exists', async () => {
     vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true);
     localStorage.setItem(OTA_VERSION_STORAGE_KEY, '1.0.1');
 
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          version: '1.0.2',
-          url: 'https://github.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/releases/latest/download/dist.zip',
-        }),
-        { status: 200 }
-      )
-    );
+    mockHttpGet.mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      url: OTA_MANIFEST_URL,
+      data: {
+        version: '1.0.2',
+        url: 'https://github.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/releases/latest/download/dist.zip',
+      },
+    });
 
     render(<UpdateModal />);
 
     await waitFor(() => {
-      expect(screen.getByRole('dialog', { name: 'New Update Available' })).toBeInTheDocument();
+      expect(
+        screen.getByRole('dialog', { name: 'Update Available (v1.0.2)' })
+      ).toBeInTheDocument();
     });
 
-    expect(fetchSpy).toHaveBeenCalledWith(OTA_MANIFEST_URL, { cache: 'no-store' });
-    expect(screen.getByText('Version 1.0.2')).toBeInTheDocument();
+    expect(mockHttpGet).toHaveBeenCalledTimes(1);
+    const callArg = mockHttpGet.mock.calls[0][0] as { url: string };
+    expect(callArg.url).toMatch(
+      new RegExp(`^${OTA_MANIFEST_URL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\?t=\\d+$`)
+    );
+    expect(screen.getByText('Version v1.0.2')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Update Now/i }));
 
@@ -80,21 +111,69 @@ describe('UpdateModal OTA flow', () => {
     vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true);
     localStorage.setItem(OTA_VERSION_STORAGE_KEY, '1.0.2');
 
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          version: '1.0.2',
-          url: 'https://github.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/releases/latest/download/dist.zip',
-        }),
-        { status: 200 }
-      )
-    );
+    mockHttpGet.mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      url: OTA_MANIFEST_URL,
+      data: JSON.stringify({
+        version: '1.0.2',
+        url: 'https://github.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/releases/latest/download/dist.zip',
+      }),
+    });
 
     render(<UpdateModal />);
 
     await waitFor(() => {
-      expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+      expect(mockHttpGet).toHaveBeenCalledTimes(1);
     });
-    expect(screen.queryByRole('dialog', { name: 'New Update Available' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: /Update Available/i })).not.toBeInTheDocument();
+  });
+
+  it('Settings Check for Updates shows up-to-date message, network errors, and opens UpdateModal on newer version', async () => {
+    localStorage.setItem(OTA_VERSION_STORAGE_KEY, '1.0.2');
+    vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(false);
+
+    mockHttpGet
+      .mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        url: OTA_MANIFEST_URL,
+        data: { version: '1.0.2', url: 'https://example.com/dist.zip' },
+      })
+      .mockRejectedValueOnce(new Error('Network offline'))
+      .mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        url: OTA_MANIFEST_URL,
+        data: { version: '1.0.5', url: 'https://example.com/dist.zip' },
+      });
+
+    render(
+      <AppProvider>
+        <SettingsView />
+        <UpdateModal />
+      </AppProvider>
+    );
+
+    const checkBtn = await screen.findByRole('button', { name: /Check for Updates/i });
+    expect(screen.getByText('Current version: v1.0.2')).toBeInTheDocument();
+
+    fireEvent.click(checkBtn);
+    await waitFor(() => {
+      expect(screen.getByText("You're on the latest version (v1.0.2).")).toBeInTheDocument();
+    });
+
+    fireEvent.click(checkBtn);
+    await waitFor(() => {
+      expect(screen.getByText('Network offline')).toBeInTheDocument();
+    });
+
+    fireEvent.click(checkBtn);
+    await waitFor(() => {
+      expect(
+        screen.getByRole('dialog', { name: 'Update Available (v1.0.5)' })
+      ).toBeInTheDocument();
+    });
+    expect(mockHttpGet).toHaveBeenCalledTimes(3);
   });
 });
