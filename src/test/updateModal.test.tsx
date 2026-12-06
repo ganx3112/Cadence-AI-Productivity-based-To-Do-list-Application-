@@ -102,7 +102,7 @@ describe('UpdateModal OTA flow', () => {
 
     await waitFor(() => {
       expect(mockUpdater.download).toHaveBeenCalledWith({
-        url: 'https://github.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/releases/latest/download/dist.zip',
+        url: 'https://github.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/releases/download/latest/dist.zip',
         version: '1.0.2',
       });
       expect(mockUpdater.set).toHaveBeenCalledWith({ id: 'bundle-2', version: '1.0.2' });
@@ -110,6 +110,41 @@ describe('UpdateModal OTA flow', () => {
     });
 
     expect(localStorage.getItem(OTA_VERSION_STORAGE_KEY)).toBe('1.0.2');
+  });
+
+  it('displays actual native error message when CapacitorUpdater.download fails', async () => {
+    vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true);
+    localStorage.setItem(OTA_VERSION_STORAGE_KEY, '1.0.1');
+
+    mockHttpGet.mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      url: OTA_MANIFEST_URL,
+      data: {
+        version: '1.0.2',
+        url: 'https://github.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/releases/download/latest/dist.zip',
+      },
+    });
+    mockUpdater.download.mockRejectedValueOnce({ message: 'Failed to download bundle zip: HTTP 404' });
+
+    render(<UpdateModal />);
+
+    await waitFor(
+      () => {
+        expect(
+          screen.getByRole('dialog', { name: 'Update Available (v1.0.2)' })
+        ).toBeInTheDocument();
+      },
+      { timeout: 3500 }
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Update Now/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Failed to download bundle zip: HTTP 404'
+      );
+    });
   });
 
   it('does not show update popup when localStorage already matches remote version', async () => {

@@ -48,7 +48,7 @@ jobs:
       - name: Package OTA update bundle and version manifest
         run: |
           (cd dist && zip -r ../dist.zip .)
-          printf '{"version":"%s","url":"https://github.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/releases/latest/download/dist.zip"}\n' "$OTA_VERSION" > version.json
+          printf '{"version":"%s","url":"https://github.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/releases/download/latest/dist.zip"}\n' "$OTA_VERSION" > version.json
           cat version.json
 
       - name: Cache deterministic Android debug keystore

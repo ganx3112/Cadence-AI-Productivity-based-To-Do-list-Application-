@@ -4,6 +4,8 @@ import { CapacitorUpdater } from '@capgo/capacitor-updater';
 import { AlertCircle, Download, Loader2, RefreshCw } from 'lucide-react';
 import {
   checkForOtaUpdate,
+  extractErrorMessage,
+  normalizeReleaseDownloadUrl,
   OTA_MANIFEST_URL,
   OTA_UPDATE_EVENT,
   OTA_VERSION_STORAGE_KEY,
@@ -91,7 +93,7 @@ export const UpdateModal: React.FC = () => {
     const previousStoredVersion = localStorage.getItem(OTA_VERSION_STORAGE_KEY);
     try {
       const bundle = await CapacitorUpdater.download({
-        url: remoteData.url,
+        url: normalizeReleaseDownloadUrl(remoteData.url),
         version: remoteData.version,
       });
       localStorage.setItem(OTA_VERSION_STORAGE_KEY, remoteData.version);
@@ -103,7 +105,7 @@ export const UpdateModal: React.FC = () => {
       } else {
         localStorage.removeItem(OTA_VERSION_STORAGE_KEY);
       }
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to download and apply update.');
+      setErrorMsg(extractErrorMessage(err, 'Failed to download and apply update.'));
       setDownloading(false);
       setDownloadPercent(null);
     }

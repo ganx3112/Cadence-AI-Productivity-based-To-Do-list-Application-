@@ -4,7 +4,26 @@ import { CapacitorUpdater } from '@capgo/capacitor-updater';
 export const OTA_VERSION_STORAGE_KEY = 'cadence_ota_version';
 export const DEFAULT_APP_VERSION = '1.0.0';
 export const OTA_MANIFEST_URL =
-  'https://github.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/releases/latest/download/version.json';
+  'https://github.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/releases/download/latest/version.json';
+
+export function normalizeReleaseDownloadUrl(rawUrl: string): string {
+  return rawUrl.trim().replace('/releases/latest/download/', '/releases/download/latest/');
+}
+
+export function extractErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === 'string' && err.trim()) return err.trim();
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    'message' in err &&
+    typeof (err as { message?: unknown }).message === 'string'
+  ) {
+    const msg = (err as { message: string }).message.trim();
+    if (msg) return msg;
+  }
+  return fallback;
+}
 
 export const OTA_UPDATE_EVENT = 'cadence:ota-update-available';
 
@@ -158,7 +177,7 @@ export async function checkForOtaUpdate(): Promise<OtaCheckResult> {
     }
 
     const remoteVersion = normalizeVersion(parsed.version);
-    const url = parsed.url.trim();
+    const url = normalizeReleaseDownloadUrl(parsed.url);
 
     if (isNewerVersion(remoteVersion, currentVersion)) {
       return {
@@ -178,8 +197,7 @@ export async function checkForOtaUpdate(): Promise<OtaCheckResult> {
     return {
       status: 'error',
       currentVersion: normalizeVersion(currentVersion),
-      errorMessage:
-        err instanceof Error ? err.message : 'Unable to reach update server.',
+      errorMessage: extractErrorMessage(err, 'Unable to reach update server.'),
     };
   }
 }
