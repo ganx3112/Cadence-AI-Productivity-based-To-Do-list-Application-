@@ -1,6 +1,49 @@
-import type { UserPreferences } from '../types/domain';
+import type { UserPreferences, UserProfile, UserRoutine } from '../types/domain';
 import type { WorkspaceSnapshot } from '../types/storage';
 import { addDays, toLocalDateKey } from '../utils/dates';
+
+export function getDefaultRoutineForRole(
+  role: UserProfile['role']
+): UserRoutine {
+  if (role === 'school_student') {
+    return {
+      primaryStart: '08:00',
+      primaryEnd: '14:30',
+      freeStart: '15:30',
+      freeEnd: '17:30',
+      studyStart: '18:00',
+      studyEnd: '20:00',
+    };
+  }
+  if (role === 'college_student') {
+    return {
+      primaryStart: '09:00',
+      primaryEnd: '16:00',
+      freeStart: '17:00',
+      freeEnd: '19:00',
+      studyStart: '20:00',
+      studyEnd: '22:00',
+    };
+  }
+  return {
+    primaryStart: '09:00',
+    primaryEnd: '18:00',
+    freeStart: '19:00',
+    freeEnd: '21:30',
+  };
+}
+
+export function getDefaultUserProfile(): UserProfile {
+  return {
+    name: '',
+    avatarUrl: null,
+    avatarColor: '#4f46e5',
+    gender: null,
+    role: null,
+    routine: getDefaultRoutineForRole('ceo_employee'),
+    onboardingCompleted: false,
+  };
+}
 
 export function getDefaultPreferences(): UserPreferences {
   return {
@@ -15,7 +58,22 @@ export function getDefaultPreferences(): UserPreferences {
     workEndHour: 18,
     peakEnergyWindow: 'morning',
     notificationsEnabled: false,
+    aiCoachNotificationsEnabled: true,
+    defaultReminderMinutes: 15,
     onboardingCompleted: false,
+    appIcon: 'midnight_purple',
+    startOfWeek: 1,
+    timeFormat: '12h',
+    defaultHomeView: 'inbox',
+    showNavLabels: true,
+    dailyTaskGoal: 5,
+    googleCalendarSyncEnabled: false,
+    quickAdd: {
+      defaultDueDate: 'none',
+      defaultPriority: 4,
+      autoDetectDates: true,
+    },
+    profile: getDefaultUserProfile(),
     dashboardWidgets: [
       { id: 'nudges', label: 'AI Smart Nudges', visible: true, order: 0 },
       { id: 'today_focus', label: "Today's Tasks", visible: true, order: 1 },
@@ -32,6 +90,29 @@ export function getDefaultPreferences(): UserPreferences {
       autoStartNext: false,
       soundEnabled: true,
     },
+  };
+}
+
+export function mergePreferences(stored?: Partial<UserPreferences> | null): UserPreferences {
+  const defaults = getDefaultPreferences();
+  if (!stored) return defaults;
+  return {
+    ...defaults,
+    ...stored,
+    quickAdd: { ...defaults.quickAdd, ...(stored.quickAdd ?? {}) },
+    profile: {
+      ...defaults.profile,
+      ...(stored.profile ?? {}),
+      routine: {
+        ...defaults.profile.routine,
+        ...(stored.profile?.routine ?? {}),
+      },
+    },
+    pomodoro: { ...defaults.pomodoro, ...(stored.pomodoro ?? {}) },
+    dashboardWidgets:
+      stored.dashboardWidgets && stored.dashboardWidgets.length > 0
+        ? stored.dashboardWidgets
+        : defaults.dashboardWidgets,
   };
 }
 

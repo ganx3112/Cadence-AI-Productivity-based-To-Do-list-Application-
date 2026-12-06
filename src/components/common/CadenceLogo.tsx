@@ -1,4 +1,6 @@
 import React from 'react';
+import { getAppIconMeta, getStoredAppIcon } from '../../services/appIcon';
+import type { AppIconId } from '../../types/domain';
 import { cn } from '../../utils/cn';
 
 interface CadenceLogoProps {
@@ -6,10 +8,15 @@ interface CadenceLogoProps {
   layout?: 'horizontal' | 'stacked';
   showWordmark?: boolean;
   subtitle?: string;
+  iconVariant?: AppIconId;
   className?: string;
 }
 
-export const CadenceMark: React.FC<{ className?: string }> = ({ className }) => (
+export const CadenceMark: React.FC<{
+  className?: string;
+  accentColor?: string;
+  primaryColor?: string;
+}> = ({ className, accentColor = 'var(--accent)', primaryColor = 'currentColor' }) => (
   <svg
     viewBox="0 0 32 32"
     fill="none"
@@ -19,20 +26,20 @@ export const CadenceMark: React.FC<{ className?: string }> = ({ className }) => 
   >
     <path
       d="M6.5 21.5L10.1 12.5"
-      stroke="currentColor"
+      stroke={primaryColor}
       strokeOpacity="0.45"
       strokeWidth="3.2"
       strokeLinecap="round"
     />
     <path
       d="M12.6 24L19 8"
-      stroke="currentColor"
+      stroke={primaryColor}
       strokeWidth="3.2"
       strokeLinecap="round"
     />
     <path
       d="M21.1 20.5L25.5 9.5"
-      stroke="var(--accent)"
+      stroke={accentColor}
       strokeWidth="3.2"
       strokeLinecap="round"
     />
@@ -41,19 +48,19 @@ export const CadenceMark: React.FC<{ className?: string }> = ({ className }) => 
 
 const SIZE_MAP = {
   sm: {
-    box: 'h-7 w-7 rounded-lg',
-    svg: 'h-4.5 w-4.5',
-    wordmark: 'text-sm',
-  },
-  md: {
     box: 'h-8 w-8 rounded-xl',
     svg: 'h-5 w-5',
-    wordmark: 'text-sm',
+    wordmark: 'text-base',
+  },
+  md: {
+    box: 'h-9 w-9 rounded-xl',
+    svg: 'h-5 w-5',
+    wordmark: 'text-base',
   },
   lg: {
     box: 'h-12 w-12 rounded-2xl shadow-sm',
     svg: 'h-7 w-7',
-    wordmark: 'text-lg',
+    wordmark: 'text-xl',
   },
 } as const;
 
@@ -62,9 +69,12 @@ export const CadenceLogo: React.FC<CadenceLogoProps> = ({
   layout = 'horizontal',
   showWordmark = true,
   subtitle,
+  iconVariant,
   className,
 }) => {
   const s = SIZE_MAP[size];
+  const variant = getAppIconMeta(iconVariant ?? getStoredAppIcon());
+  const useCustomBg = variant.id !== 'midnight_purple';
 
   return (
     <div
@@ -75,12 +85,19 @@ export const CadenceLogo: React.FC<CadenceLogoProps> = ({
       )}
     >
       <div
+        style={useCustomBg ? { backgroundColor: variant.bgHex, borderColor: variant.accentHex } : undefined}
         className={cn(
-          'flex shrink-0 items-center justify-center border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)]',
+          'flex shrink-0 items-center justify-center border shadow-xs',
+          !useCustomBg &&
+            'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)]',
           s.box
         )}
       >
-        <CadenceMark className={s.svg} />
+        <CadenceMark
+          className={s.svg}
+          primaryColor={useCustomBg ? variant.barHex : 'currentColor'}
+          accentColor={useCustomBg ? variant.accentHex : 'var(--accent)'}
+        />
       </div>
 
       {showWordmark && (
@@ -94,7 +111,7 @@ export const CadenceLogo: React.FC<CadenceLogoProps> = ({
             Cadence
           </div>
           {subtitle && (
-            <div className="mt-1 text-[10px] font-medium text-[var(--text-muted)]">
+            <div className="mt-1 text-xs font-medium text-[var(--text-muted)]">
               {subtitle}
             </div>
           )}

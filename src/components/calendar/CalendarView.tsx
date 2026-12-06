@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar as CalendarIcon,
   ChevronLeft,
@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { aiService } from '../../services/ai/AIService';
 import { useAppStore } from '../../store/useAppStore';
-import type { Task, TimeBlock } from '../../types/domain';
+import type { GoogleCalendarEvent, Task, TimeBlock } from '../../types/domain';
 import {
   addDays,
   formatMinutes12h,
@@ -23,6 +23,7 @@ import {
 } from '../../utils/dates';
 import { exportToIcs, importFromIcs } from '../../utils/ics';
 import { doesRecurrenceOccurOn } from '../../utils/recurrence';
+import { GoogleCalendarConnectCard } from './GoogleCalendarConnectCard';
 
 type CalendarMode = 'day' | 'week' | 'month';
 
@@ -33,6 +34,9 @@ export const CalendarView: React.FC = () => {
   const {
     snapshot,
     aiSettings,
+    googleCalendarToken,
+    googleEvents,
+    refreshGoogleCalendar,
     createTimeBlock,
     updateTimeBlock,
     deleteTimeBlock,
@@ -50,16 +54,31 @@ export const CalendarView: React.FC = () => {
   const icsInputRef = useRef<HTMLInputElement>(null);
 
   const todayKey = toLocalDateKey();
+  const weekStartsOn = snapshot.preferences.startOfWeek ?? 1;
+
+  useEffect(() => {
+    if (googleCalendarToken) {
+      void refreshGoogleCalendar();
+    }
+  }, [googleCalendarToken, refreshGoogleCalendar]);
 
   const visibleDays = useMemo(() => {
     if (mode === 'day') return [cursorDate];
     if (mode === 'week') {
-      const start = getStartOfWeek(cursorDate, 1);
+      const start = getStartOfWeek(cursorDate, weekStartsOn);
       return Array.from({ length: 7 }, (_, i) => addDays(start, i));
     }
     const d = parseLocalDate(cursorDate);
-    return getMonthGridDays(d.getFullYear(), d.getMonth(), 1);
-  }, [cursorDate, mode]);
+    return getMonthGridDays(d.getFullYear(), d.getMonth(), weekStartsOn);
+  }, [cursorDate, mode, weekStartsOn]);
+
+  const googleEventsForDay = (dateKey: string): GoogleCalendarEvent[] => {
+    return googleEvents.filter((ev) => {
+      if (ev.start.date) return ev.start.date === dateKey;
+      if (ev.start.dateTime) return toLocalDateKey(new Date(ev.start.dateTime)) === dateKey;
+      return false;
+    });
+  };
 
   const unscheduledTasks = useMemo(
     () =>
@@ -207,6 +226,8 @@ export const CalendarView: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      <GoogleCalendarConnectCard compact />
+
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
         <div className="flex items-center gap-2">
@@ -347,7 +368,10 @@ export const CalendarView: React.FC = () => {
         <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 lg:col-span-3 overflow-x-auto">
           {mode === 'month' ? (
             <div className="grid grid-cols-7 gap-1 min-w-[640px]">
-              {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => (
+              {(weekStartsOn === 0
+                ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+                : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+              ).map((d) => (
                 <div
                   key={d}
                   className="pb-2 text-center text-xs font-semibold text-[var(--text-muted)]"
@@ -358,6 +382,7 @@ export const CalendarView: React.FC = () => {
               {visibleDays.map((dayKey) => {
                 const dayTasks = tasksForDay(dayKey);
                 const dayBlocks = snapshot.timeBlocks.filter((b) => b.date === dayKey);
+                const dayGoogle = googleEventsForDay(dayKey);
                 const inMonth =
                   parseLocalDate(dayKey).getMonth() === parseLocalDate(cursorDate).getMonth();
                 const isToday = dayKey === todayKey;
@@ -390,6 +415,15 @@ export const CalendarView: React.FC = () => {
                       )}
                     </div>
                     <div className="space-y-1">
+                      {dayGoogle.slice(0, 2).map((ev) => (
+                        <div
+                          key={ev.id}
+                          className="truncate rounded bg-emerald-500/15 px-1.5 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-300"
+                          title={`Google Calendar: ${ev.summary}`}
+                        >
+                          {ev.summary}
+                        </div>
+                      ))}
                       {dayTasks.slice(0, 3).map((t) => (
                         <div
                           key={t.id}
@@ -397,13 +431,13 @@ export const CalendarView: React.FC = () => {
                             e.stopPropagation();
                             setSelectedTaskId(t.id);
                           }}
-                          className="truncate rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] font-medium"
+                          className="truncate rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-xs font-medium"
                         >
                           {t.title}
                         </div>
                       ))}
                       {dayTasks.length > 3 && (
-                        <span className="text-[10px] text-[var(--text-muted)]">
+                        <span className="text-xs text-[var(--text-muted)]">
                           +{dayTasks.length - 3} more
                         </span>
                       )}
@@ -469,6 +503,7 @@ export const CalendarView: React.FC = () => {
                   {/* Day Columns */}
                   {visibleDays.map((dayKey) => {
                     const dayBlocks = snapshot.timeBlocks.filter((b) => b.date === dayKey);
+                    const dayGoogleTimed = googleEventsForDay(dayKey).filter((ev) => Boolean(ev.start.dateTime));
                     return (
                       <div
                         key={dayKey}
@@ -483,6 +518,31 @@ export const CalendarView: React.FC = () => {
                             className="border-b border-[var(--border-subtle)]/60 hover:bg-[var(--accent-soft)]/25 transition"
                           />
                         ))}
+
+                        {/* Google Calendar Timed Events */}
+                        {dayGoogleTimed.map((ev) => {
+                          const startDt = new Date(ev.start.dateTime!);
+                          const endDt = ev.end.dateTime ? new Date(ev.end.dateTime) : new Date(startDt.getTime() + 60 * 60_000);
+                          const startMins = startDt.getHours() * 60 + startDt.getMinutes();
+                          const durMins = Math.max(25, Math.round((endDt.getTime() - startDt.getTime()) / 60_000));
+                          const offsetMins = startMins - HOURS[0] * 60;
+                          const top = Math.max(0, (offsetMins / 60) * HOUR_HEIGHT);
+                          const height = Math.max(26, (durMins / 60) * HOUR_HEIGHT);
+                          return (
+                            <div
+                              key={ev.id}
+                              style={{ top, height }}
+                              className="absolute inset-x-1 z-10 flex flex-col justify-between overflow-hidden rounded-lg border-l-3 border-emerald-500 bg-emerald-500/15 px-2 py-1 text-xs shadow-xs"
+                            >
+                              <span className="truncate font-semibold text-emerald-800 dark:text-emerald-200">
+                                {ev.summary}
+                              </span>
+                              <span className="text-xs text-emerald-700/80 dark:text-emerald-300/80">
+                                {formatMinutes12h(startMins)} · Google
+                              </span>
+                            </div>
+                          );
+                        })}
 
                         {/* Positioned Time Blocks */}
                         {dayBlocks.map((block) => {

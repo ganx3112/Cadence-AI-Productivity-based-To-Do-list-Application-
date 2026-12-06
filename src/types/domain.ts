@@ -168,6 +168,43 @@ export type ColorThemeId = 'indigo' | 'sage' | 'terracotta' | 'ocean' | 'rose' |
 export type DensityMode = 'compact' | 'comfortable' | 'spacious';
 export type FontSizeMode = 'sm' | 'md' | 'lg';
 export type BackgroundStyle = 'clean' | 'mesh' | 'dots' | 'grid';
+export type AppIconId = 'midnight_purple' | 'crimson_red' | 'ocean_blue' | 'emerald_green';
+export type UserRole = 'school_student' | 'college_student' | 'ceo_employee';
+export type UserGender = 'male' | 'female';
+
+export interface UserRoutine {
+  primaryStart: string; // School / College / Work start (HH:mm)
+  primaryEnd: string;   // School / College / Work end (HH:mm)
+  freeStart: string;    // Free Time start (HH:mm)
+  freeEnd: string;      // Free Time end (HH:mm)
+  studyStart?: string;  // Homework / Assignment start (HH:mm)
+  studyEnd?: string;    // Homework / Assignment end (HH:mm)
+}
+
+export interface UserProfile {
+  name: string;
+  avatarUrl: string | null;
+  avatarColor: string;
+  gender: UserGender | null;
+  role: UserRole | null;
+  routine: UserRoutine;
+  onboardingCompleted: boolean;
+}
+
+export interface QuickAddPreferences {
+  defaultDueDate: 'none' | 'today' | 'tomorrow';
+  defaultPriority: Priority;
+  autoDetectDates: boolean;
+}
+
+export interface GoogleCalendarEvent {
+  id: string;
+  summary: string;
+  description?: string;
+  start: { dateTime?: string; date?: string };
+  end: { dateTime?: string; date?: string };
+  htmlLink?: string;
+}
 
 export interface DashboardWidgetConfig {
   id: 'nudges' | 'today_focus' | 'ai_plan' | 'habits' | 'stats' | 'upcoming';
@@ -197,7 +234,18 @@ export interface UserPreferences {
   workEndHour: number; // 1..24
   peakEnergyWindow: 'morning' | 'afternoon' | 'evening';
   notificationsEnabled: boolean;
+  aiCoachNotificationsEnabled: boolean;
+  defaultReminderMinutes: number;
   onboardingCompleted: boolean;
+  appIcon: AppIconId;
+  startOfWeek: 0 | 1; // 0 = Sun, 1 = Mon
+  timeFormat: '12h' | '24h';
+  defaultHomeView: 'inbox' | 'calendar' | 'ai' | 'habits' | 'focus';
+  showNavLabels: boolean;
+  dailyTaskGoal: number;
+  googleCalendarSyncEnabled: boolean;
+  quickAdd: QuickAddPreferences;
+  profile: UserProfile;
   dashboardWidgets: DashboardWidgetConfig[];
   pomodoro: PomodoroSettings;
 }
@@ -208,6 +256,7 @@ export type ActiveNavView =
   | { kind: 'upcoming' }
   | { kind: 'planner'; mode: 'daily' | 'weekly' }
   | { kind: 'calendar' }
+  | { kind: 'ai' }
   | { kind: 'project'; projectId: string }
   | { kind: 'filter'; filterId: string }
   | { kind: 'tag'; tag: string }

@@ -563,13 +563,22 @@ export const TaskDetailDrawer: React.FC = () => {
                     onChange={() => void handleToggleSubtask(sub.id)}
                     className="h-4 w-4 accent-[var(--accent)]"
                   />
-                  <span
-                    className={`flex-1 ${
+                  <input
+                    type="text"
+                    value={sub.title}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      void updateTask(task.id, {
+                        subtasks: task.subtasks.map((s) =>
+                          s.id === sub.id ? { ...s, title: val } : s
+                        ),
+                      });
+                    }}
+                    aria-label={`Edit subtask ${sub.title}`}
+                    className={`flex-1 bg-transparent text-sm focus:outline-none ${
                       sub.completed ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text-primary)]'
                     }`}
-                  >
-                    {sub.title}
-                  </span>
+                  />
                   <button
                     type="button"
                     onClick={() => void handleDeleteSubtask(sub.id)}

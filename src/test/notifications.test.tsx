@@ -34,7 +34,9 @@ import { NotificationPermissionModal } from '../components/common/NotificationPe
 import {
   CADENCE_NOTIFICATION_CHANNEL_ID,
   POMODORO_NOTIFICATION_ID,
+  clampToActiveCoachWindow,
   getTaskNotificationId,
+  isWithinActiveCoachWindow,
   schedulePomodoroNotification,
   syncTaskReminderNotifications,
 } from '../services/notifications';
@@ -161,5 +163,25 @@ describe('Native Android LocalNotifications integration', () => {
         ],
       })
     );
+  });
+
+  it('strictly enforces 5:00 AM to 11:00 PM active window for AI Coach notifications', () => {
+    const lateNight = new Date(2026, 11, 6, 23, 30, 0);
+    expect(isWithinActiveCoachWindow(lateNight)).toBe(false);
+    const clampedLate = clampToActiveCoachWindow(lateNight);
+    expect(clampedLate.getHours()).toBe(5);
+    expect(clampedLate.getDate()).toBe(7);
+    expect(isWithinActiveCoachWindow(clampedLate)).toBe(true);
+
+    const earlyMorning = new Date(2026, 11, 6, 3, 15, 0);
+    expect(isWithinActiveCoachWindow(earlyMorning)).toBe(false);
+    const clampedEarly = clampToActiveCoachWindow(earlyMorning);
+    expect(clampedEarly.getHours()).toBe(5);
+    expect(clampedEarly.getDate()).toBe(6);
+    expect(isWithinActiveCoachWindow(clampedEarly)).toBe(true);
+
+    const afternoon = new Date(2026, 11, 6, 17, 0, 0);
+    expect(isWithinActiveCoachWindow(afternoon)).toBe(true);
+    expect(clampToActiveCoachWindow(afternoon).getHours()).toBe(17);
   });
 });

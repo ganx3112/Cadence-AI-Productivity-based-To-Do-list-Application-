@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase, type StoreNames } from 'idb';
-import { createEmptyWorkspace, getDefaultPreferences } from '../data/seedData';
+import { createEmptyWorkspace, mergePreferences } from '../data/seedData';
 import type {
   AppNotification,
   AttachmentMeta,
@@ -100,19 +100,8 @@ export class IndexedDBRepository implements IDataRepository {
       db.get('meta', PREFS_KEY),
     ]);
 
-    const defaults = getDefaultPreferences();
     const storedPrefs = prefsRecord?.value as Partial<UserPreferences> | undefined;
-    const preferences: UserPreferences = storedPrefs
-      ? {
-          ...defaults,
-          ...storedPrefs,
-          pomodoro: { ...defaults.pomodoro, ...(storedPrefs.pomodoro ?? {}) },
-          dashboardWidgets:
-            storedPrefs.dashboardWidgets && storedPrefs.dashboardWidgets.length > 0
-              ? storedPrefs.dashboardWidgets
-              : defaults.dashboardWidgets,
-        }
-      : defaults;
+    const preferences: UserPreferences = mergePreferences(storedPrefs);
 
     const empty = createEmptyWorkspace();
     return {

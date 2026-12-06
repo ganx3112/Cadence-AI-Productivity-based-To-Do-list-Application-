@@ -1,9 +1,11 @@
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications, type LocalNotificationSchema } from '@capacitor/local-notifications';
-import type { Task } from '../types/domain';
+import type { Task, UserProfile, UserRole } from '../types/domain';
 
 export const CADENCE_NOTIFICATION_CHANNEL_ID = 'cadence_reminders';
 export const POMODORO_NOTIFICATION_ID = 900001;
+export const COACH_NOTIFICATION_ID_START = 950000;
+export const COACH_NOTIFICATION_ID_END = 950020;
 const MAX_SCHEDULED_TASK_REMINDERS = 50;
 const REMINDER_HORIZON_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -205,7 +207,9 @@ export async function syncTaskReminderNotifications(
   try {
     const pending = await LocalNotifications.getPending().catch(() => ({ notifications: [] }));
     const existingTaskPending = pending.notifications.filter(
-      (n) => n.id !== POMODORO_NOTIFICATION_ID
+      (n) =>
+        n.id !== POMODORO_NOTIFICATION_ID &&
+        (n.id < COACH_NOTIFICATION_ID_START || n.id > COACH_NOTIFICATION_ID_END)
     );
 
     if (!enabled) {
@@ -267,6 +271,108 @@ export async function syncTaskReminderNotifications(
     await LocalNotifications.schedule({ notifications });
   } catch {
     // ignore native scheduling errors
+  }
+}
+
+export function isWithinActiveCoachWindow(date: Date): boolean {
+  const hour = date.getHours();
+  return hour >= 5 && hour < 23;
+}
+
+export function clampToActiveCoachWindow(date: Date): Date {
+  const next = new Date(date.getTime());
+  const hour = next.getHours();
+  if (hour >= 23) {
+    next.setDate(next.getDate() + 1);
+    next.setHours(5, 0, 0, 0);
+  } else if (hour < 5) {
+    next.setHours(5, 0, 0, 0);
+  }
+  return next;
+}
+
+export function buildRoutineCoachMessage(role: UserRole | null, taskTitle: string): string {
+  if (role === 'school_student') {
+    return `You're free right now — great time to finish ${taskTitle}!`;
+  }
+  if (role === 'college_student') {
+    return `You're in your free slot — knock out ${taskTitle} now to stay stress-free!`;
+  }
+  return `You have a free window now — wrap up ${taskTitle} to stay ahead.`;
+}
+
+function nextOccurrenceForHHmm(hhmm: string, nowMs: number): Date | null {
+  const [hh, mm] = hhmm.split(':').map(Number);
+  if (Number.isNaN(hh) || Number.isNaN(mm)) return null;
+  const candidate = new Date(nowMs);
+  candidate.setHours(hh, mm, 0, 0);
+  if (candidate.getTime() <= nowMs + 5000) {
+    candidate.setDate(candidate.getDate() + 1);
+  }
+  return clampToActiveCoachWindow(candidate);
+}
+
+export async function syncRoutineCoachNotifications(
+  profile: UserProfile,
+  tasks: Task[],
+  enabled: boolean
+): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+
+  try {
+    const pending = await LocalNotifications.getPending().catch(() => ({ notifications: [] }));
+    const existingCoach = pending.notifications.filter(
+      (n) => n.id >= COACH_NOTIFICATION_ID_START && n.id <= COACH_NOTIFICATION_ID_END
+    );
+
+    if (existingCoach.length > 0) {
+      await LocalNotifications.cancel({
+        notifications: existingCoach.map((n) => ({ id: n.id })),
+      });
+    }
+
+    if (!enabled || !profile.onboardingCompleted) return;
+
+    const openTasks = tasks
+      .filter((t) => t.status !== 'done')
+      .sort((a, b) => a.priority - b.priority);
+    if (openTasks.length === 0) return;
+
+    const perm = await getNativeNotificationPermissionState();
+    if (perm !== 'granted') return;
+
+    await ensureNativeNotificationChannel();
+    const exactGranted = await checkNativeExactAlarmPermission();
+    const nowMs = Date.now();
+
+    const slotTimes = [profile.routine.freeStart];
+    if (profile.routine.studyStart && (profile.role === 'school_student' || profile.role === 'college_student')) {
+      slotTimes.push(profile.routine.studyStart);
+    }
+
+    const scheduled: LocalNotificationSchema[] = [];
+    slotTimes.forEach((timeStr, idx) => {
+      const fireAt = nextOccurrenceForHHmm(timeStr, nowMs);
+      if (!fireAt || !isWithinActiveCoachWindow(fireAt)) return;
+      const targetTask = openTasks[idx % openTasks.length];
+      scheduled.push({
+        id: COACH_NOTIFICATION_ID_START + idx,
+        title: 'Cadence AI Coach',
+        body: buildRoutineCoachMessage(profile.role, targetTask.title),
+        channelId: CADENCE_NOTIFICATION_CHANNEL_ID,
+        schedule: { at: fireAt, allowWhileIdle: true },
+        foreground: true,
+        autoCancel: true,
+        isExactNotification: exactGranted,
+        extra: { taskId: targetTask.id },
+      });
+    });
+
+    if (scheduled.length > 0) {
+      await LocalNotifications.schedule({ notifications: scheduled });
+    }
+  } catch {
+    // ignore coach notification scheduling errors
   }
 }
 

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   BarChart3,
+  Bot,
   Calendar,
   CalendarDays,
   CalendarRange,
@@ -14,7 +15,6 @@ import {
   Plus,
   Settings,
   Star,
-  Sun,
   Target,
   Timer,
   Trash2,
@@ -100,7 +100,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) =
       type="button"
       onClick={onClick}
       className={cn(
-        'flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-medium transition',
+        'flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-[14px] font-medium transition',
         active
           ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
           : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
@@ -111,7 +111,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) =
         <span className="truncate">{label}</span>
       </span>
       {badge !== undefined && badge > 0 && (
-        <span className="rounded-full bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-muted)]">
+        <span className="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-xs font-semibold text-[var(--text-muted)]">
           {badge}
         </span>
       )}
@@ -125,7 +125,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) =
     <div className="flex h-full flex-col bg-[var(--bg-surface)] text-[var(--text-primary)]">
       {/* Brand Header */}
       <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3.5">
-        <CadenceLogo size="md" subtitle="Free AI Productivity" />
+        <CadenceLogo
+          size="md"
+          subtitle="Personal Planner"
+          iconVariant={snapshot.preferences.appIcon}
+        />
         <button
           type="button"
           onClick={onCloseMobile}
@@ -138,23 +142,23 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) =
 
       {/* Scrollable Nav */}
       <nav aria-label="Primary navigation" className="flex-1 space-y-5 overflow-y-auto p-3">
-        {/* Core Views */}
+        {/* Core Views (aligned with 5-tab bar) */}
         <div className="space-y-0.5">
-          {navBtn(isCurrent({ kind: 'today' }), 'Today', <Sun className="h-4 w-4 text-amber-500" />, () => go({ kind: 'today' }), counts.today)}
           {navBtn(isCurrent({ kind: 'inbox' }), 'Inbox', <Inbox className="h-4 w-4 text-sky-500" />, () => go({ kind: 'inbox' }), counts.inbox)}
-          {navBtn(isCurrent({ kind: 'upcoming' }), 'Upcoming', <CalendarRange className="h-4 w-4 text-indigo-500" />, () => go({ kind: 'upcoming' }), counts.upcoming)}
-          {navBtn(activeNav.kind === 'planner', 'Planner', <CalendarDays className="h-4 w-4 text-purple-500" />, () => go({ kind: 'planner', mode: 'daily' }))}
           {navBtn(isCurrent({ kind: 'calendar' }), 'Calendar', <Calendar className="h-4 w-4 text-emerald-500" />, () => go({ kind: 'calendar' }))}
+          {navBtn(isCurrent({ kind: 'ai' }), 'AI Coach', <Bot className="h-4 w-4 text-[var(--accent)]" />, () => go({ kind: 'ai' }))}
+          {navBtn(isCurrent({ kind: 'habits' }), 'Habits', <Flame className="h-4 w-4 text-orange-500" />, () => go({ kind: 'habits' }))}
+          {navBtn(isCurrent({ kind: 'focus' }), 'Focus', <Timer className="h-4 w-4 text-purple-500" />, () => go({ kind: 'focus' }))}
         </div>
 
-        {/* Productivity Suite */}
+        {/* More Views */}
         <div className="space-y-0.5">
-          <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-            Productivity
+          <div className="px-3 pb-1 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Workspace
           </div>
-          {navBtn(isCurrent({ kind: 'habits' }), 'Habits & Streaks', <Flame className="h-4 w-4 text-orange-500" />, () => go({ kind: 'habits' }))}
+          {navBtn(isCurrent({ kind: 'upcoming' }), 'Upcoming', <CalendarRange className="h-4 w-4 text-indigo-500" />, () => go({ kind: 'upcoming' }), counts.upcoming)}
+          {navBtn(activeNav.kind === 'planner', 'Planner', <CalendarDays className="h-4 w-4 text-purple-500" />, () => go({ kind: 'planner', mode: 'daily' }))}
           {navBtn(isCurrent({ kind: 'goals' }), 'Goals', <Target className="h-4 w-4 text-rose-500" />, () => go({ kind: 'goals' }))}
-          {navBtn(isCurrent({ kind: 'focus' }), 'Focus & Pomodoro', <Timer className="h-4 w-4 text-[var(--accent)]" />, () => go({ kind: 'focus' }))}
           {navBtn(isCurrent({ kind: 'analytics' }), 'Analytics', <BarChart3 className="h-4 w-4 text-teal-500" />, () => go({ kind: 'analytics' }))}
         </div>
 
@@ -331,13 +335,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) =
       <div className="space-y-1 border-t border-[var(--border-subtle)] p-2.5">
         {navBtn(
           isCurrent({ kind: 'settings' }),
-          'Settings & Themes',
+          'Settings',
           <Settings className="h-4 w-4" />,
           () => go({ kind: 'settings' })
         )}
         {authUser ? (
-          <div className="flex items-center justify-between gap-2 rounded-xl bg-[var(--bg-elevated)]/60 px-2.5 py-2 text-xs">
-            <span className="truncate text-[11px] font-medium text-[var(--text-secondary)]" title={authUser.email}>
+          <div className="flex items-center justify-between gap-2 rounded-xl bg-[var(--bg-elevated)]/60 px-3 py-2 text-xs">
+            <span className="truncate text-xs font-medium text-[var(--text-secondary)]" title={authUser.email}>
               {authUser.email}
             </span>
             <button
@@ -347,10 +351,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) =
                 void signOut();
               }}
               aria-label="Sign out"
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-red-600 dark:text-red-400 hover:bg-[var(--bg-surface)]"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-[var(--bg-surface)]"
             >
               <LogOut className="h-3.5 w-3.5" />
-              <span>Sign Out</span>
+              <span>Log out</span>
             </button>
           </div>
         ) : (

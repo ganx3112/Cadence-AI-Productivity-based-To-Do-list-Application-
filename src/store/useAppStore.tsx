@@ -3,13 +3,21 @@ import { App as CapacitorApp } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
-import { createEmptyWorkspace, createSeedWorkspace, getDefaultPreferences } from '../data/seedData';
+import { createEmptyWorkspace, createSeedWorkspace, getDefaultPreferences, mergePreferences } from '../data/seedData';
 import { createActiveRepository } from '../repositories/RepositoryManager';
 import { loadAISettings, saveAISettings } from '../services/ai/AIService';
+import { applyAppIconVariant } from '../services/appIcon';
+import {
+  createGoogleCalendarEvent,
+  fetchGoogleCalendarEvents,
+  getStoredGoogleCalendarToken,
+  saveGoogleCalendarToken,
+} from '../services/googleCalendar';
 import {
   ensureNativeNotificationChannel,
   getNativeNotificationPermissionState,
   playGentleChime,
+  syncRoutineCoachNotifications,
   syncTaskReminderNotifications,
   triggerBrowserNotification,
 } from '../services/notifications';
@@ -20,6 +28,7 @@ import type {
   AppNotification,
   FocusSession,
   Goal,
+  GoogleCalendarEvent,
   Habit,
   Label,
   Priority,
@@ -29,6 +38,7 @@ import type {
   Task,
   TimeBlock,
   UserPreferences,
+  UserProfile,
 } from '../types/domain';
 import type { AuthUser, ExportBundle, IDataRepository, WorkspaceSnapshot } from '../types/storage';
 import { createId } from '../utils/cn';
@@ -61,6 +71,9 @@ interface AppContextValue {
   searchQuery: string;
   toasts: ToastMessage[];
   notificationPromptOpen: boolean;
+  googleCalendarToken: string | null;
+  googleEvents: GoogleCalendarEvent[];
+  googleCalendarUnauthorized: boolean;
   canUndo: boolean;
   canRedo: boolean;
 
@@ -74,7 +87,11 @@ interface AppContextValue {
 
   updateAISettings: (next: AISettings) => void;
   updatePreferences: (patch: Partial<UserPreferences>) => Promise<void>;
+  saveUserProfile: (profile: UserProfile) => Promise<void>;
+  refreshGoogleCalendar: (timeMinIso?: string, timeMaxIso?: string) => Promise<void>;
+  disconnectGoogleCalendar: () => void;
   signOut: () => Promise<void>;
+  deleteUserAccount: () => Promise<void>;
   clearPasswordRecovery: () => void;
 
   createTask: (partial: Partial<Task> & { title: string }) => Promise<Task>;
@@ -134,13 +151,13 @@ const AppContext = createContext<AppContextValue | null>(null);
 
 function parseNavFromHash(): ActiveNavView {
   const hash = window.location.hash.replace(/^#\/?/, '').split('?')[0];
-  if (!hash || hash === 'today') return { kind: 'today' };
+  if (!hash || hash === 'today' || hash === 'inbox') return { kind: 'inbox' };
   if (hash === 'login') return { kind: 'login' };
-  if (hash === 'inbox') return { kind: 'inbox' };
   if (hash === 'upcoming') return { kind: 'upcoming' };
   if (hash === 'planner/weekly') return { kind: 'planner', mode: 'weekly' };
   if (hash === 'planner' || hash === 'planner/daily') return { kind: 'planner', mode: 'daily' };
   if (hash === 'calendar') return { kind: 'calendar' };
+  if (hash === 'ai') return { kind: 'ai' };
   if (hash === 'habits') return { kind: 'habits' };
   if (hash === 'goals') return { kind: 'goals' };
   if (hash === 'focus') return { kind: 'focus' };
@@ -149,16 +166,17 @@ function parseNavFromHash(): ActiveNavView {
   if (hash.startsWith('project/')) return { kind: 'project', projectId: hash.slice(8) };
   if (hash.startsWith('filter/')) return { kind: 'filter', filterId: hash.slice(7) };
   if (hash.startsWith('tag/')) return { kind: 'tag', tag: decodeURIComponent(hash.slice(4)) };
-  return { kind: 'today' };
+  return { kind: 'inbox' };
 }
 
 function navToHash(view: ActiveNavView): string {
   switch (view.kind) {
-    case 'today': return '#/today';
+    case 'today': return '#/inbox';
     case 'inbox': return '#/inbox';
     case 'upcoming': return '#/upcoming';
     case 'planner': return `#/planner/${view.mode}`;
     case 'calendar': return '#/calendar';
+    case 'ai': return '#/ai';
     case 'habits': return '#/habits';
     case 'goals': return '#/goals';
     case 'focus': return '#/focus';
@@ -168,6 +186,26 @@ function navToHash(view: ActiveNavView): string {
     case 'project': return `#/project/${view.projectId}`;
     case 'filter': return `#/filter/${view.filterId}`;
     case 'tag': return `#/tag/${encodeURIComponent(view.tag)}`;
+  }
+}
+
+const PROFILE_CACHE_PREFIX = 'cadence_user_profile_';
+
+function readCachedProfile(userId?: string): Partial<UserProfile> | null {
+  try {
+    const raw = localStorage.getItem(`${PROFILE_CACHE_PREFIX}${userId ?? 'local'}`);
+    if (!raw) return null;
+    return JSON.parse(raw) as Partial<UserProfile>;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedProfile(profile: UserProfile, userId?: string): void {
+  try {
+    localStorage.setItem(`${PROFILE_CACHE_PREFIX}${userId ?? 'local'}`, JSON.stringify(profile));
+  } catch {
+    // ignore storage errors
   }
 }
 
@@ -184,6 +222,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [searchQuery, setSearchQuery] = useState('');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [notificationPromptOpen, setNotificationPromptOpen] = useState(false);
+  const [googleCalendarToken, setGoogleCalendarToken] = useState<string | null>(
+    getStoredGoogleCalendarToken
+  );
+  const [googleEvents, setGoogleEvents] = useState<GoogleCalendarEvent[]>([]);
+  const [googleCalendarUnauthorized, setGoogleCalendarUnauthorized] = useState(false);
 
   const undoStack = useRef<HistorySnapshot[]>([]);
   const redoStack = useRef<HistorySnapshot[]>([]);
@@ -237,6 +280,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const bootRepository = useCallback(async () => {
     setLoading(true);
     try {
+      let supaUser: {
+        id: string;
+        email?: string;
+        user_metadata?: Record<string, unknown>;
+      } | null = null;
+
       if (isSupabaseConfigured && supabase) {
         const { data } = await supabase.auth.getUser();
         if (!data.user) {
@@ -245,6 +294,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setSnapshot(createEmptyWorkspace());
           return;
         }
+        supaUser = data.user;
         setAuthUser({ id: data.user.id, email: data.user.email ?? '' });
       } else {
         setAuthUser(null);
@@ -252,6 +302,97 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const activeRepo = await createActiveRepository();
       const loaded = await activeRepo.loadSnapshot();
+
+      if (supaUser) {
+        const meta = supaUser.user_metadata ?? {};
+        const metaProfile = (meta.cadence_profile ?? {}) as Partial<UserProfile>;
+        const cachedProfile = readCachedProfile(supaUser.id);
+        let dbProfile: Partial<UserProfile> | null = null;
+        if (supabase) {
+          try {
+            const { data: row } = await supabase
+              .from('user_profiles')
+              .select('name, avatar_url, avatar_color, gender, role, routine, onboarding_completed')
+              .eq('user_id', supaUser.id)
+              .maybeSingle();
+            if (row) {
+              dbProfile = {
+                name: row.name,
+                avatarUrl: row.avatar_url,
+                avatarColor: row.avatar_color,
+                gender: row.gender,
+                role: row.role,
+                routine: row.routine,
+                onboardingCompleted: Boolean(row.onboarding_completed),
+              };
+            }
+          } catch {
+            // Optional table; fallback cleanly to metadata/preferences/localStorage
+          }
+        }
+
+        const googleName =
+          typeof meta.full_name === 'string'
+            ? meta.full_name
+            : typeof meta.name === 'string'
+            ? meta.name
+            : '';
+        const googleAvatar = typeof meta.avatar_url === 'string' ? meta.avatar_url : null;
+
+        const mergedProfile: UserProfile = {
+          ...loaded.preferences.profile,
+          ...metaProfile,
+          ...cachedProfile,
+          ...dbProfile,
+          name:
+            dbProfile?.name ||
+            cachedProfile?.name ||
+            metaProfile.name ||
+            loaded.preferences.profile.name ||
+            googleName,
+          avatarUrl:
+            dbProfile?.avatarUrl ??
+            cachedProfile?.avatarUrl ??
+            metaProfile.avatarUrl ??
+            loaded.preferences.profile.avatarUrl ??
+            googleAvatar,
+          routine: {
+            ...loaded.preferences.profile.routine,
+            ...(metaProfile.routine ?? {}),
+            ...(cachedProfile?.routine ?? {}),
+            ...(dbProfile?.routine ?? {}),
+          },
+          onboardingCompleted: Boolean(
+            dbProfile?.onboardingCompleted ||
+              cachedProfile?.onboardingCompleted ||
+              metaProfile.onboardingCompleted ||
+              meta.onboarding_completed ||
+              loaded.preferences.profile.onboardingCompleted
+          ),
+        };
+
+        loaded.preferences = mergePreferences({
+          ...loaded.preferences,
+          onboardingCompleted: mergedProfile.onboardingCompleted || loaded.preferences.onboardingCompleted,
+          profile: mergedProfile,
+        });
+      } else {
+        const cachedLocal = readCachedProfile('local');
+        if (cachedLocal) {
+          loaded.preferences = mergePreferences({
+            ...loaded.preferences,
+            profile: {
+              ...loaded.preferences.profile,
+              ...cachedLocal,
+              routine: {
+                ...loaded.preferences.profile.routine,
+                ...(cachedLocal.routine ?? {}),
+              },
+            },
+          });
+        }
+      }
+
       setRepo(activeRepo);
       setSnapshot(loaded);
     } finally {
@@ -275,6 +416,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (event === 'SIGNED_OUT' || !session?.user) {
         setAuthUser(null);
         setPasswordRecoveryMode(false);
+        saveGoogleCalendarToken(null);
+        setGoogleCalendarToken(null);
+        setGoogleEvents([]);
         setRepo(null);
         setSnapshot(createEmptyWorkspace());
         undoStack.current = [];
@@ -284,12 +428,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
 
-      if (event === 'SIGNED_IN' || event === 'USER_UPDATED') {
+      if (session.provider_token) {
+        saveGoogleCalendarToken(session.provider_token);
+        setGoogleCalendarToken(session.provider_token);
+        setGoogleCalendarUnauthorized(false);
+      }
+
+      if (event === 'SIGNED_IN' || event === 'USER_UPDATED' || event === 'TOKEN_REFRESHED') {
         setAuthUser({ id: session.user.id, email: session.user.email ?? '' });
         if (event === 'SIGNED_IN') {
           void bootRepository();
           if (!recoveryRef.current) {
-            setActiveNav({ kind: 'today' });
+            setActiveNav({ kind: snapshotRef.current.preferences.defaultHomeView || 'inbox' });
           }
         }
       }
@@ -374,7 +524,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!authUser && activeNav.kind !== 'login') {
       setActiveNav({ kind: 'login' });
     } else if (authUser && activeNav.kind === 'login' && !passwordRecoveryMode) {
-      setActiveNav({ kind: 'today' });
+      setActiveNav({ kind: snapshotRef.current.preferences.defaultHomeView || 'inbox' });
     }
   }, [activeNav.kind, authUser, loading, passwordRecoveryMode, setActiveNav]);
 
@@ -384,6 +534,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     setAuthUser(null);
     setPasswordRecoveryMode(false);
+    saveGoogleCalendarToken(null);
+    setGoogleCalendarToken(null);
+    setGoogleEvents([]);
     setRepo(null);
     setSnapshot(createEmptyWorkspace());
     undoStack.current = [];
@@ -392,6 +545,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveNav({ kind: 'login' });
     pushToast('Signed out');
   }, [pushToast, setActiveNav]);
+
+  const deleteUserAccount = useCallback(async () => {
+    try {
+      if (repo) {
+        await repo.clearWorkspace();
+      }
+      if (authUser) {
+        localStorage.removeItem(`${PROFILE_CACHE_PREFIX}${authUser.id}`);
+      }
+      localStorage.removeItem(`${PROFILE_CACHE_PREFIX}local`);
+      saveGoogleCalendarToken(null);
+      if (supabase && authUser) {
+        try {
+          await supabase.from('user_profiles').delete().eq('user_id', authUser.id);
+        } catch {
+          // ignore if table does not exist
+        }
+        try {
+          await supabase.rpc('delete_user');
+        } catch {
+          // ignore if delete_user RPC is not provisioned on project
+        }
+      }
+    } finally {
+      await signOut();
+      pushToast('Account data deleted');
+    }
+  }, [authUser, pushToast, repo, signOut]);
 
   const clearPasswordRecovery = useCallback(() => {
     setPasswordRecoveryMode(false);
@@ -470,7 +651,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       snapshot.tasks,
       snapshot.preferences.notificationsEnabled
     );
-  }, [repo, snapshot.preferences.notificationsEnabled, snapshot.tasks]);
+    void syncRoutineCoachNotifications(
+      snapshot.preferences.profile,
+      snapshot.tasks,
+      snapshot.preferences.notificationsEnabled && snapshot.preferences.aiCoachNotificationsEnabled
+    );
+  }, [
+    repo,
+    snapshot.preferences.aiCoachNotificationsEnabled,
+    snapshot.preferences.notificationsEnabled,
+    snapshot.preferences.profile,
+    snapshot.tasks,
+  ]);
 
   // Background reminder checker (every 30s)
   useEffect(() => {
@@ -528,20 +720,100 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (patch: Partial<UserPreferences>) => {
       const next = { ...snapshotRef.current.preferences, ...patch };
       setSnapshot((prev) => ({ ...prev, preferences: next }));
+      if (patch.appIcon) {
+        void applyAppIconVariant(patch.appIcon);
+      }
       if (repo) await repo.savePreferences(next);
     },
     [repo]
   );
 
+  const saveUserProfile = useCallback(
+    async (profile: UserProfile) => {
+      writeCachedProfile(profile, authUser?.id);
+      const startHour = Number(profile.routine.primaryStart.split(':')[0]);
+      const endHour = Number(profile.routine.primaryEnd.split(':')[0]);
+      await updatePreferences({
+        profile,
+        onboardingCompleted: profile.onboardingCompleted,
+        workStartHour: Number.isFinite(startHour) ? startHour : snapshotRef.current.preferences.workStartHour,
+        workEndHour: Number.isFinite(endHour) ? endHour : snapshotRef.current.preferences.workEndHour,
+      });
+
+      if (supabase && authUser) {
+        try {
+          await supabase.auth.updateUser({
+            data: {
+              cadence_profile: profile,
+              onboarding_completed: profile.onboardingCompleted,
+            },
+          });
+        } catch {
+          // ignore metadata update error
+        }
+        try {
+          await supabase.from('user_profiles').upsert({
+            user_id: authUser.id,
+            name: profile.name,
+            avatar_url: profile.avatarUrl,
+            avatar_color: profile.avatarColor,
+            gender: profile.gender,
+            role: profile.role,
+            routine: profile.routine,
+            onboarding_completed: profile.onboardingCompleted,
+            updated_at: new Date().toISOString(),
+          });
+        } catch {
+          // optional user_profiles table
+        }
+      }
+    },
+    [authUser, updatePreferences]
+  );
+
+  const refreshGoogleCalendar = useCallback(
+    async (timeMinIso?: string, timeMaxIso?: string) => {
+      if (!googleCalendarToken) return;
+      const now = new Date();
+      const start =
+        timeMinIso ?? new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7).toISOString();
+      const end =
+        timeMaxIso ?? new Date(now.getFullYear(), now.getMonth(), now.getDate() + 30).toISOString();
+      try {
+        const res = await fetchGoogleCalendarEvents(googleCalendarToken, start, end);
+        if (res.unauthorized) {
+          setGoogleCalendarUnauthorized(true);
+          setGoogleEvents([]);
+          return;
+        }
+        setGoogleCalendarUnauthorized(false);
+        setGoogleEvents(res.events);
+      } catch {
+        // leave existing events intact on transient network failure
+      }
+    },
+    [googleCalendarToken]
+  );
+
+  const disconnectGoogleCalendar = useCallback(() => {
+    saveGoogleCalendarToken(null);
+    setGoogleCalendarToken(null);
+    setGoogleEvents([]);
+    setGoogleCalendarUnauthorized(false);
+    void updatePreferences({ googleCalendarSyncEnabled: false });
+    pushToast('Google Calendar disconnected');
+  }, [pushToast, updatePreferences]);
+
   const createTask = useCallback(
     async (partial: Partial<Task> & { title: string }): Promise<Task> => {
       recordHistory();
       const nowIso = new Date().toISOString();
+      const defaultReminder = snapshotRef.current.preferences.defaultReminderMinutes ?? 15;
       const task: Task = {
         id: partial.id ?? createId(),
         title: partial.title.trim(),
         description: partial.description ?? '',
-        priority: (partial.priority ?? 4) as Priority,
+        priority: (partial.priority ?? snapshotRef.current.preferences.quickAdd.defaultPriority ?? 4) as Priority,
         status: partial.status ?? 'todo',
         projectId: partial.projectId ?? 'inbox',
         sectionId: partial.sectionId ?? null,
@@ -559,16 +831,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isFavorite: partial.isFavorite ?? false,
         order: partial.order ?? snapshotRef.current.tasks.length,
         postponeCount: partial.postponeCount ?? 0,
-        reminderMinutesBefore: partial.reminderMinutesBefore ?? 15,
+        reminderMinutesBefore: partial.reminderMinutesBefore ?? defaultReminder,
         completedAt: partial.completedAt ?? null,
         createdAt: partial.createdAt ?? nowIso,
         updatedAt: nowIso,
       };
       setSnapshot((prev) => ({ ...prev, tasks: [task, ...prev.tasks] }));
       if (repo) await repo.saveTask(task);
+      if (
+        snapshotRef.current.preferences.googleCalendarSyncEnabled &&
+        googleCalendarToken &&
+        task.dueDate &&
+        task.dueTime
+      ) {
+        void createGoogleCalendarEvent(googleCalendarToken, task).then((res) => {
+          if (res.unauthorized) setGoogleCalendarUnauthorized(true);
+          else if (res.ok) void refreshGoogleCalendar();
+        });
+      }
       return task;
     },
-    [recordHistory, repo]
+    [googleCalendarToken, recordHistory, refreshGoogleCalendar, repo]
   );
 
   const updateTask = useCallback(
@@ -593,8 +876,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         tasks: prev.tasks.map((t) => (t.id === id ? updated : t)),
       }));
       if (repo) await repo.saveTask(updated);
+      if (
+        snapshotRef.current.preferences.googleCalendarSyncEnabled &&
+        googleCalendarToken &&
+        (patch.dueDate !== undefined || patch.dueTime !== undefined) &&
+        updated.dueDate &&
+        updated.dueTime
+      ) {
+        void createGoogleCalendarEvent(googleCalendarToken, updated).then((res) => {
+          if (res.unauthorized) setGoogleCalendarUnauthorized(true);
+          else if (res.ok) void refreshGoogleCalendar();
+        });
+      }
     },
-    [recordHistory, repo]
+    [googleCalendarToken, recordHistory, refreshGoogleCalendar, repo]
   );
 
   const toggleTaskDone = useCallback(
@@ -1226,6 +1521,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       searchQuery,
       toasts,
       notificationPromptOpen,
+      googleCalendarToken,
+      googleEvents,
+      googleCalendarUnauthorized,
       canUndo: undoStack.current.length > 0 && historyVersion >= 0,
       canRedo: redoStack.current.length > 0 && historyVersion >= 0,
 
@@ -1239,7 +1537,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       updateAISettings,
       updatePreferences,
+      saveUserProfile,
+      refreshGoogleCalendar,
+      disconnectGoogleCalendar,
       signOut,
+      deleteUserAccount,
       clearPasswordRecovery,
 
       createTask,
@@ -1307,6 +1609,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       searchQuery,
       toasts,
       notificationPromptOpen,
+      googleCalendarToken,
+      googleEvents,
+      googleCalendarUnauthorized,
       historyVersion,
       setActiveNav,
       toggleTaskSelection,
@@ -1314,7 +1619,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       selectAllTasks,
       updateAISettings,
       updatePreferences,
+      saveUserProfile,
+      refreshGoogleCalendar,
+      disconnectGoogleCalendar,
       signOut,
+      deleteUserAccount,
       clearPasswordRecovery,
       createTask,
       updateTask,

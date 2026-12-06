@@ -1,40 +1,70 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import {
-  ArrowDown,
-  ArrowUp,
+  ArrowLeft,
   Bell,
-  Bot,
+  Calendar,
   Check,
+  ChevronRight,
+  Clock,
   Download,
-  Eye,
-  EyeOff,
-  HardDrive,
-  LayoutGrid,
-  Loader2,
+  Flame,
+  Info,
+  LogOut,
+  Navigation,
   Palette,
-  RefreshCw,
+  PlusSquare,
+  Sliders,
+  Sparkles,
+  Smartphone,
   Trash2,
+  Type,
   Upload,
+  User,
 } from 'lucide-react';
 import { ATTACHMENT_LIMITS } from '../../repositories/IDataRepository';
-import { isGeminiConfigured } from '../../services/ai/AIService';
-import { OllamaAIProvider } from '../../services/ai/OllamaAIProvider';
+import { APP_ICON_VARIANTS } from '../../services/appIcon';
 import {
   ensureNativeNotificationChannel,
   getNativeNotificationPermissionState,
+  playGentleChime,
   requestNotificationPermission,
+  triggerBrowserNotification,
 } from '../../services/notifications';
 import { useAppStore } from '../../store/useAppStore';
-import type { AIProviderType } from '../../types/ai';
 import type {
+  AppIconId,
   BackgroundStyle,
   ColorThemeId,
-  DensityMode,
   FontSizeMode,
+  Priority,
   ThemeMode,
+  UserGender,
+  UserRole,
 } from '../../types/domain';
 import { csvToTasks, tasksToCsv, validateExportBundle } from '../../utils/csvExport';
+import { GoogleCalendarConnectCard } from '../calendar/GoogleCalendarConnectCard';
+import { CadenceMark } from '../common/CadenceLogo';
+import { Modal } from '../common/Modal';
+import { ROLE_OPTIONS, RoutineEditorFields } from '../onboarding/RoutineEditorFields';
+import { getDefaultRoutineForRole } from '../../data/seedData';
+
+type SettingsPage =
+  | 'root'
+  | 'account'
+  | 'general'
+  | 'calendar'
+  | 'theme'
+  | 'app_icon'
+  | 'text_size'
+  | 'navbar'
+  | 'quick_add'
+  | 'productivity'
+  | 'reminders'
+  | 'notifications'
+  | 'backup'
+  | 'about'
+  | 'whats_new';
 
 const COLOR_THEMES: Array<{ id: ColorThemeId; label: string; swatch: string }> = [
   { id: 'indigo', label: 'Slate Indigo', swatch: '#4f46e5' },
@@ -49,29 +79,38 @@ const COLOR_THEMES: Array<{ id: ColorThemeId; label: string; swatch: string }> =
 export const SettingsView: React.FC = () => {
   const {
     snapshot,
-    aiSettings,
+    authUser,
     repo,
     updatePreferences,
-    updateAISettings,
+    saveUserProfile,
     setNotificationPromptOpen,
     exportWorkspace,
     importWorkspace,
     createTask,
     loadSampleData,
     resetWorkspace,
+    signOut,
+    deleteUserAccount,
     pushToast,
   } = useAppStore();
 
   const prefs = snapshot.preferences;
-  const [ollamaModels, setOllamaModels] = useState<string[]>([]);
-  const [testingOllama, setTestingOllama] = useState(false);
-  const [ollamaStatus, setOllamaStatus] = useState<string | null>(null);
+  const profile = prefs.profile;
 
+  const [page, setPage] = useState<SettingsPage>('root');
   const [attachBytes, setAttachBytes] = useState(0);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+
+  // Account editor draft state
+  const [editName, setEditName] = useState(profile.name);
+  const [editGender, setEditGender] = useState<UserGender | null>(profile.gender);
+  const [editRole, setEditRole] = useState<UserRole>(profile.role ?? 'ceo_employee');
+  const [editRoutine, setEditRoutine] = useState(profile.routine);
+  const [editAvatarColor, setEditAvatarColor] = useState(profile.avatarColor || '#4f46e5');
+  const [savingAccount, setSavingAccount] = useState(false);
+
   const jsonInputRef = useRef<HTMLInputElement>(null);
   const csvInputRef = useRef<HTMLInputElement>(null);
-
-  const geminiAvailable = isGeminiConfigured();
 
   useEffect(() => {
     if (repo) {
@@ -79,48 +118,15 @@ export const SettingsView: React.FC = () => {
     }
   }, [repo, snapshot.tasks]);
 
-  const sortedWidgets = useMemo(
-    () => [...prefs.dashboardWidgets].sort((a, b) => a.order - b.order),
-    [prefs.dashboardWidgets]
-  );
-
-  const toggleWidgetVisibility = (id: string) => {
-    const next = sortedWidgets.map((w) => (w.id === id ? { ...w, visible: !w.visible } : w));
-    void updatePreferences({ dashboardWidgets: next });
-  };
-
-  const moveWidgetOrder = (index: number, dir: -1 | 1) => {
-    const target = index + dir;
-    if (target < 0 || target >= sortedWidgets.length) return;
-    const copy = [...sortedWidgets];
-    const [item] = copy.splice(index, 1);
-    copy.splice(target, 0, item);
-    void updatePreferences({
-      dashboardWidgets: copy.map((w, idx) => ({ ...w, order: idx })),
-    });
-  };
-
-  const handleTestOllama = async () => {
-    setTestingOllama(true);
-    setOllamaStatus(null);
-    try {
-      const models = await OllamaAIProvider.listModels(aiSettings.ollamaUrl);
-      setOllamaModels(models);
-      setOllamaStatus(
-        models.length > 0
-          ? `Connected! Found ${models.length} local model(s).`
-          : 'Connected to Ollama, but no models downloaded yet (run: ollama pull llama3.2).'
-      );
-    } catch (err) {
-      setOllamaStatus(
-        `Could not connect to local Ollama service. Ensure Ollama is running with OLLAMA_ORIGINS="*". (${
-          err instanceof Error ? err.message : 'Error'
-        })`
-      );
-    } finally {
-      setTestingOllama(false);
+  useEffect(() => {
+    if (page === 'account') {
+      setEditName(profile.name);
+      setEditGender(profile.gender);
+      setEditRole(profile.role ?? 'ceo_employee');
+      setEditRoutine(profile.routine);
+      setEditAvatarColor(profile.avatarColor || '#4f46e5');
     }
-  };
+  }, [page, profile]);
 
   const handleToggleNotifications = async () => {
     if (!prefs.notificationsEnabled) {
@@ -142,12 +148,39 @@ export const SettingsView: React.FC = () => {
         pushToast('Browser notifications enabled');
       } else if (perm === 'unsupported') {
         await updatePreferences({ notificationsEnabled: true });
-        pushToast('In-app reminders enabled (browser Notification API unavailable here)');
+        pushToast('In-app reminders enabled');
       } else {
-        pushToast('Browser notification permission was denied');
+        pushToast('Notification permission was denied');
       }
     } else {
       await updatePreferences({ notificationsEnabled: false });
+    }
+  };
+
+  const handleTestNotification = async () => {
+    await triggerBrowserNotification(
+      'Cadence Test Notification',
+      'Notifications are working cleanly on your device.'
+    );
+    playGentleChime();
+    pushToast('Sent test notification');
+  };
+
+  const handleSaveAccount = async () => {
+    setSavingAccount(true);
+    try {
+      await saveUserProfile({
+        ...profile,
+        name: editName.trim() || profile.name,
+        gender: editGender,
+        role: editRole,
+        routine: editRoutine,
+        avatarColor: editAvatarColor,
+        onboardingCompleted: true,
+      });
+      pushToast('Account & routine saved');
+    } finally {
+      setSavingAccount(false);
     }
   };
 
@@ -204,29 +237,279 @@ export const SettingsView: React.FC = () => {
     pushToast(`Imported ${tasks.length} task(s) from CSV`);
   };
 
-  return (
-    <div className="mx-auto max-w-3xl space-y-6 pb-8">
+  const SubPageHeader: React.FC<{ title: string; subtitle?: string }> = ({ title, subtitle }) => (
+    <div className="flex items-center gap-3 pb-2">
+      <button
+        type="button"
+        onClick={() => setPage('root')}
+        aria-label="Back to Settings"
+        className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
+      >
+        <ArrowLeft className="h-4 w-4" />
+      </button>
       <div>
-        <h1 className="text-xl font-bold text-[var(--text-primary)]">Settings & Personalization</h1>
-        <p className="text-xs text-[var(--text-muted)]">
-          100% free forever — zero subscriptions, zero locked features. Customize themes, widget layout, AI assistant behavior, and backups.
-        </p>
+        <h1 className="text-[21px] font-bold tracking-tight text-[var(--text-primary)]">{title}</h1>
+        {subtitle && <p className="text-sm text-[var(--text-muted)]">{subtitle}</p>}
       </div>
+    </div>
+  );
 
-      {/* Appearance & Themes */}
-      <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4">
-        <h2 className="flex items-center gap-2 text-sm font-semibold">
-          <Palette className="h-4 w-4 text-[var(--accent)]" />
-          Themes, Layout & Accessibility
-        </h2>
+  const SettingsRow: React.FC<{
+    icon: React.ReactNode;
+    label: string;
+    value?: string;
+    onClick: () => void;
+  }> = ({ icon, label, value, onClick }) => (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-[var(--bg-elevated)]/60"
+    >
+      <div className="flex items-center gap-3 min-w-0">
+        <span className="shrink-0 text-[var(--text-secondary)]">{icon}</span>
+        <span className="truncate text-[16px] font-medium text-[var(--text-primary)]">{label}</span>
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        {value && <span className="text-sm text-[var(--text-muted)]">{value}</span>}
+        <ChevronRight className="h-4 w-4 text-[var(--text-muted)]" />
+      </div>
+    </button>
+  );
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 text-xs">
-          <label className="space-y-1">
-            <span className="font-medium text-[var(--text-muted)]">Theme Mode</span>
+  if (page === 'account') {
+    const initials = (editName.trim() || authUser?.email || 'C')
+      .split(/\s+/)
+      .map((p) => p[0])
+      .join('')
+      .slice(0, 2)
+      .toUpperCase();
+
+    return (
+      <div className="mx-auto max-w-2xl space-y-5 pb-10">
+        <SubPageHeader title="Account" subtitle="Profile, role & daily routine" />
+
+        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4">
+          <div className="flex items-center gap-4">
+            {profile.avatarUrl ? (
+              <img
+                src={profile.avatarUrl}
+                alt="Account avatar"
+                className="h-16 w-16 rounded-full object-cover border-2 border-[var(--accent)]"
+              />
+            ) : (
+              <div
+                style={{ backgroundColor: editAvatarColor }}
+                className="flex h-16 w-16 items-center justify-center rounded-full text-xl font-bold text-white"
+              >
+                {initials}
+              </div>
+            )}
+            <div className="min-w-0">
+              <div className="text-[16px] font-semibold text-[var(--text-primary)] truncate">
+                {editName || 'Cadence User'}
+              </div>
+              <div className="text-sm text-[var(--text-muted)] truncate">
+                {authUser?.email || 'Local offline account'}
+              </div>
+            </div>
+          </div>
+
+          <label className="block space-y-1.5">
+            <span className="text-xs font-semibold text-[var(--text-secondary)]">Full Name</span>
+            <input
+              type="text"
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-[16px] text-[var(--text-primary)]"
+            />
+          </label>
+
+          <div className="space-y-1.5">
+            <span className="block text-xs font-semibold text-[var(--text-secondary)]">Gender</span>
+            <div className="grid grid-cols-2 gap-2">
+              {([
+                { id: 'male', label: 'Male' },
+                { id: 'female', label: 'Female' },
+              ] as const).map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  onClick={() => setEditGender(g.id)}
+                  className={`rounded-xl border py-2 text-sm font-semibold ${
+                    editGender === g.id
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {g.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <span className="block text-xs font-semibold text-[var(--text-secondary)]">Role</span>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {ROLE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setEditRole(opt.id);
+                    setEditRoutine(getDefaultRoutineForRole(opt.id));
+                  }}
+                  className={`rounded-xl border p-3 text-left text-sm font-semibold ${
+                    editRole === opt.id
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <RoutineEditorFields role={editRole} routine={editRoutine} onChange={setEditRoutine} />
+
+          <button
+            type="button"
+            disabled={savingAccount}
+            onClick={() => void handleSaveAccount()}
+            className="w-full rounded-xl bg-[var(--accent)] py-3 text-[15px] font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-55"
+          >
+            {savingAccount ? 'Saving...' : 'Save Account & Routine'}
+          </button>
+        </div>
+
+        {/* Danger Zone: Delete Account */}
+        <div className="rounded-2xl border border-red-500/30 bg-red-500/5 p-5 space-y-3">
+          <div className="text-base font-bold text-red-600 dark:text-red-400">Danger Zone</div>
+          <p className="text-sm text-[var(--text-muted)]">
+            Permanently remove your workspace tasks, routine, and profile data from this device and cloud sync.
+          </p>
+          <button
+            type="button"
+            onClick={() => setDeleteConfirmOpen(true)}
+            className="inline-flex items-center gap-2 rounded-xl border border-red-500/40 bg-red-500/15 px-4 py-2.5 text-sm font-semibold text-red-600 dark:text-red-300 hover:bg-red-500/25"
+          >
+            <Trash2 className="h-4 w-4" />
+            Delete account
+          </button>
+        </div>
+
+        <Modal
+          open={deleteConfirmOpen}
+          onClose={() => setDeleteConfirmOpen(false)}
+          title="Delete account?"
+          subtitle="This action clears all your tasks, habits, and routine settings."
+          maxWidth="max-w-md"
+        >
+          <div className="space-y-4 text-sm">
+            <p className="text-[var(--text-secondary)]">
+              Are you sure you want to permanently delete your account data? This cannot be undone.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmOpen(false)}
+                className="rounded-xl border border-[var(--border-subtle)] px-4 py-2 font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDeleteConfirmOpen(false);
+                  void deleteUserAccount();
+                }}
+                className="rounded-xl bg-red-600 px-4 py-2 font-semibold text-white hover:bg-red-700"
+              >
+                Yes, Delete Account
+              </button>
+            </div>
+          </div>
+        </Modal>
+      </div>
+    );
+  }
+
+  if (page === 'general') {
+    return (
+      <div className="mx-auto max-w-2xl space-y-5 pb-10">
+        <SubPageHeader title="General" subtitle="Week start, clock format & landing tab" />
+        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4 text-sm">
+          <label className="block space-y-1.5">
+            <span className="font-semibold text-[var(--text-secondary)]">Start of week</span>
+            <select
+              value={prefs.startOfWeek}
+              onChange={(e) =>
+                void updatePreferences({ startOfWeek: Number(e.target.value) as 0 | 1 })
+              }
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5"
+            >
+              <option value={1}>Monday</option>
+              <option value={0}>Sunday</option>
+            </select>
+          </label>
+
+          <label className="block space-y-1.5">
+            <span className="font-semibold text-[var(--text-secondary)]">Time format</span>
+            <select
+              value={prefs.timeFormat}
+              onChange={(e) =>
+                void updatePreferences({ timeFormat: e.target.value as '12h' | '24h' })
+              }
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5"
+            >
+              <option value="12h">12-hour (AM / PM)</option>
+              <option value="24h">24-hour</option>
+            </select>
+          </label>
+
+          <label className="block space-y-1.5">
+            <span className="font-semibold text-[var(--text-secondary)]">Default home view</span>
+            <select
+              value={prefs.defaultHomeView}
+              onChange={(e) =>
+                void updatePreferences({
+                  defaultHomeView: e.target.value as typeof prefs.defaultHomeView,
+                })
+              }
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5"
+            >
+              <option value="inbox">Inbox</option>
+              <option value="calendar">Calendar</option>
+              <option value="ai">AI Coach</option>
+              <option value="habits">Habits</option>
+              <option value="focus">Focus</option>
+            </select>
+          </label>
+        </div>
+      </div>
+    );
+  }
+
+  if (page === 'calendar') {
+    return (
+      <div className="mx-auto max-w-2xl space-y-5 pb-10">
+        <SubPageHeader title="Calendar" subtitle="Google Calendar connection & task sync" />
+        <GoogleCalendarConnectCard />
+      </div>
+    );
+  }
+
+  if (page === 'theme') {
+    return (
+      <div className="mx-auto max-w-2xl space-y-5 pb-10">
+        <SubPageHeader title="Theme" subtitle="Color mode, accent palette & background" />
+        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-5 text-sm">
+          <label className="block space-y-1.5">
+            <span className="font-semibold text-[var(--text-secondary)]">Appearance Mode</span>
             <select
               value={prefs.themeMode}
               onChange={(e) => void updatePreferences({ themeMode: e.target.value as ThemeMode })}
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2"
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5"
             >
               <option value="system">System Default</option>
               <option value="light">Light</option>
@@ -234,73 +517,44 @@ export const SettingsView: React.FC = () => {
             </select>
           </label>
 
-          <label className="space-y-1">
-            <span className="font-medium text-[var(--text-muted)]">Density</span>
-            <select
-              value={prefs.density}
-              onChange={(e) => void updatePreferences({ density: e.target.value as DensityMode })}
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2"
-            >
-              <option value="compact">Compact</option>
-              <option value="comfortable">Comfortable</option>
-              <option value="spacious">Spacious</option>
-            </select>
-          </label>
-
-          <label className="space-y-1">
-            <span className="font-medium text-[var(--text-muted)]">Font Size</span>
-            <select
-              value={prefs.fontSize}
-              onChange={(e) => void updatePreferences({ fontSize: e.target.value as FontSizeMode })}
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2"
-            >
-              <option value="sm">Small</option>
-              <option value="md">Medium (Default)</option>
-              <option value="lg">Large</option>
-            </select>
-          </label>
-        </div>
-
-        {/* Color Palette Swatches */}
-        <div className="space-y-2 text-xs">
-          <span className="font-medium text-[var(--text-muted)]">Accent Color Theme</span>
-          <div className="flex flex-wrap items-center gap-2">
-            {COLOR_THEMES.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => void updatePreferences({ colorTheme: t.id })}
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 font-medium transition ${
-                  prefs.colorTheme === t.id
-                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50'
-                }`}
-              >
-                <span className="h-3 w-3 rounded-full" style={{ backgroundColor: t.swatch }} />
-                {t.label}
-              </button>
-            ))}
-            {prefs.colorTheme === 'custom' && (
-              <input
-                type="color"
-                value={prefs.customAccent}
-                onChange={(e) => void updatePreferences({ customAccent: e.target.value })}
-                aria-label="Pick custom accent color"
-                className="h-8 w-10 cursor-pointer rounded-lg border border-[var(--border-subtle)]"
-              />
-            )}
+          <div className="space-y-2">
+            <span className="block font-semibold text-[var(--text-secondary)]">Accent Color</span>
+            <div className="flex flex-wrap items-center gap-2">
+              {COLOR_THEMES.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => void updatePreferences({ colorTheme: t.id })}
+                  className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 font-medium transition ${
+                    prefs.colorTheme === t.id
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50'
+                  }`}
+                >
+                  <span className="h-3.5 w-3.5 rounded-full" style={{ backgroundColor: t.swatch }} />
+                  {t.label}
+                </button>
+              ))}
+              {prefs.colorTheme === 'custom' && (
+                <input
+                  type="color"
+                  value={prefs.customAccent}
+                  onChange={(e) => void updatePreferences({ customAccent: e.target.value })}
+                  aria-label="Pick custom accent color"
+                  className="h-9 w-12 cursor-pointer rounded-lg border border-[var(--border-subtle)]"
+                />
+              )}
+            </div>
           </div>
-        </div>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 text-xs">
-          <label className="space-y-1">
-            <span className="font-medium text-[var(--text-muted)]">Canvas Background</span>
+          <label className="block space-y-1.5">
+            <span className="font-semibold text-[var(--text-secondary)]">Canvas Background</span>
             <select
               value={prefs.backgroundStyle}
               onChange={(e) =>
                 void updatePreferences({ backgroundStyle: e.target.value as BackgroundStyle })
               }
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2"
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5"
             >
               <option value="clean">Clean Solid</option>
               <option value="mesh">Soft Accent Mesh</option>
@@ -308,50 +562,217 @@ export const SettingsView: React.FC = () => {
               <option value="grid">Planner Grid</option>
             </select>
           </label>
-
-          <div className="flex items-end">
-            <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 px-3 py-2 w-full">
-              <input
-                type="checkbox"
-                checked={prefs.reducedMotion}
-                onChange={(e) => void updatePreferences({ reducedMotion: e.target.checked })}
-                className="h-4 w-4 accent-[var(--accent)]"
-              />
-              <span>Reduce animations & motion</span>
-            </label>
-          </div>
         </div>
+      </div>
+    );
+  }
 
-        {/* Work Hours & Peak Energy */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 text-xs pt-2 border-t border-[var(--border-subtle)]">
-          <label className="space-y-1">
-            <span className="font-medium text-[var(--text-muted)]">Work Start Hour</span>
+  if (page === 'app_icon') {
+    return (
+      <div className="mx-auto max-w-2xl space-y-5 pb-10">
+        <SubPageHeader
+          title="App Icon"
+          subtitle="Choose your Cadence icon color across the app and Android launcher"
+        />
+        <div className="grid grid-cols-2 gap-4">
+          {APP_ICON_VARIANTS.map((variant) => {
+            const active = prefs.appIcon === variant.id;
+            return (
+              <button
+                key={variant.id}
+                type="button"
+                onClick={() => {
+                  void updatePreferences({ appIcon: variant.id as AppIconId });
+                  pushToast(`App icon set to ${variant.label}`);
+                }}
+                className={`flex flex-col items-center gap-3 rounded-2xl border p-5 transition ${
+                  active
+                    ? 'border-[var(--accent)] ring-2 ring-[var(--accent)] bg-[var(--accent-soft)]/35'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
+                }`}
+              >
+                <div
+                  style={{ backgroundColor: variant.bgHex }}
+                  className="flex h-16 w-16 items-center justify-center rounded-2xl shadow-md"
+                >
+                  <CadenceMark
+                    className="h-10 w-10"
+                    primaryColor={variant.barHex}
+                    accentColor={variant.accentHex}
+                  />
+                </div>
+                <span className="text-[15px] font-semibold text-[var(--text-primary)]">
+                  {variant.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  if (page === 'text_size') {
+    return (
+      <div className="mx-auto max-w-2xl space-y-5 pb-10">
+        <SubPageHeader title="Text Size" subtitle="Adjust global readability across Cadence" />
+        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-2.5">
+          {([
+            { id: 'sm', label: 'Normal', preview: 'Crisp everyday reading (14.5px base)' },
+            { id: 'md', label: 'Large', preview: 'Comfortable default mobile sizing (16px base)' },
+            { id: 'lg', label: 'Extra Large', preview: 'Maximum legibility (18px base)' },
+          ] as Array<{ id: FontSizeMode; label: string; preview: string }>).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => void updatePreferences({ fontSize: opt.id })}
+              className={`flex w-full items-center justify-between rounded-xl border px-4 py-3.5 text-left transition ${
+                prefs.fontSize === opt.id
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40'
+              }`}
+            >
+              <div>
+                <div className="text-[16px] font-semibold text-[var(--text-primary)]">{opt.label}</div>
+                <div className="text-xs text-[var(--text-muted)]">{opt.preview}</div>
+              </div>
+              {prefs.fontSize === opt.id && <Check className="h-5 w-5 text-[var(--accent)]" />}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (page === 'navbar') {
+    return (
+      <div className="mx-auto max-w-2xl space-y-5 pb-10">
+        <SubPageHeader title="Navigation bar" subtitle="Customize bottom bar labels & motion" />
+        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4 text-sm">
+          <label className="flex cursor-pointer items-center justify-between gap-3">
+            <div>
+              <div className="font-semibold text-[var(--text-primary)]">Show tab labels</div>
+              <div className="text-xs text-[var(--text-muted)]">
+                Display Inbox, Calendar, AI, Habits &amp; Focus labels below icons
+              </div>
+            </div>
             <input
-              type="number"
-              min={0}
-              max={22}
-              value={prefs.workStartHour}
-              onChange={(e) =>
-                void updatePreferences({ workStartHour: Number(e.target.value) || 9 })
-              }
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5"
+              type="checkbox"
+              checked={prefs.showNavLabels}
+              onChange={(e) => void updatePreferences({ showNavLabels: e.target.checked })}
+              className="h-5 w-5 accent-[var(--accent)]"
             />
           </label>
-          <label className="space-y-1">
-            <span className="font-medium text-[var(--text-muted)]">Work End Hour</span>
+
+          <label className="flex cursor-pointer items-center justify-between gap-3 pt-3 border-t border-[var(--border-subtle)]">
+            <div>
+              <div className="font-semibold text-[var(--text-primary)]">Reduce animations</div>
+              <div className="text-xs text-[var(--text-muted)]">
+                Minimize page &amp; modal motion transitions
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={prefs.reducedMotion}
+              onChange={(e) => void updatePreferences({ reducedMotion: e.target.checked })}
+              className="h-5 w-5 accent-[var(--accent)]"
+            />
+          </label>
+        </div>
+      </div>
+    );
+  }
+
+  if (page === 'quick_add') {
+    return (
+      <div className="mx-auto max-w-2xl space-y-5 pb-10">
+        <SubPageHeader title="Quick Add" subtitle="Defaults for the + Task Creator sheet" />
+        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4 text-sm">
+          <label className="block space-y-1.5">
+            <span className="font-semibold text-[var(--text-secondary)]">Default due date</span>
+            <select
+              value={prefs.quickAdd.defaultDueDate}
+              onChange={(e) =>
+                void updatePreferences({
+                  quickAdd: {
+                    ...prefs.quickAdd,
+                    defaultDueDate: e.target.value as 'none' | 'today' | 'tomorrow',
+                  },
+                })
+              }
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5"
+            >
+              <option value="none">No Date</option>
+              <option value="today">Today</option>
+              <option value="tomorrow">Tomorrow</option>
+            </select>
+          </label>
+
+          <label className="block space-y-1.5">
+            <span className="font-semibold text-[var(--text-secondary)]">Default priority</span>
+            <select
+              value={prefs.quickAdd.defaultPriority}
+              onChange={(e) =>
+                void updatePreferences({
+                  quickAdd: {
+                    ...prefs.quickAdd,
+                    defaultPriority: Number(e.target.value) as Priority,
+                  },
+                })
+              }
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5"
+            >
+              <option value={1}>P1 (Urgent)</option>
+              <option value={2}>P2 (High)</option>
+              <option value={3}>P3 (Medium)</option>
+              <option value={4}>P4 (Normal)</option>
+            </select>
+          </label>
+
+          <label className="flex cursor-pointer items-center justify-between gap-3 pt-2">
+            <div>
+              <div className="font-semibold text-[var(--text-primary)]">Auto-detect dates in title</div>
+              <div className="text-xs text-[var(--text-muted)]">
+                Automatically parse phrases like &quot;tomorrow 6pm&quot; when adding tasks
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={prefs.quickAdd.autoDetectDates}
+              onChange={(e) =>
+                void updatePreferences({
+                  quickAdd: { ...prefs.quickAdd, autoDetectDates: e.target.checked },
+                })
+              }
+              className="h-5 w-5 accent-[var(--accent)]"
+            />
+          </label>
+        </div>
+      </div>
+    );
+  }
+
+  if (page === 'productivity') {
+    return (
+      <div className="mx-auto max-w-2xl space-y-5 pb-10">
+        <SubPageHeader title="Productivity" subtitle="Daily goals & peak energy window" />
+        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4 text-sm">
+          <label className="block space-y-1.5">
+            <span className="font-semibold text-[var(--text-secondary)]">Daily task goal</span>
             <input
               type="number"
               min={1}
-              max={24}
-              value={prefs.workEndHour}
+              max={30}
+              value={prefs.dailyTaskGoal}
               onChange={(e) =>
-                void updatePreferences({ workEndHour: Number(e.target.value) || 18 })
+                void updatePreferences({ dailyTaskGoal: Math.max(1, Number(e.target.value) || 5) })
               }
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5"
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5"
             />
           </label>
-          <label className="space-y-1">
-            <span className="font-medium text-[var(--text-muted)]">Peak Focus Energy</span>
+
+          <label className="block space-y-1.5">
+            <span className="font-semibold text-[var(--text-secondary)]">Peak Focus Energy</span>
             <select
               value={prefs.peakEnergyWindow}
               onChange={(e) =>
@@ -359,7 +780,7 @@ export const SettingsView: React.FC = () => {
                   peakEnergyWindow: e.target.value as 'morning' | 'afternoon' | 'evening',
                 })
               }
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5"
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5"
             >
               <option value="morning">Morning</option>
               <option value="afternoon">Afternoon</option>
@@ -367,286 +788,369 @@ export const SettingsView: React.FC = () => {
             </select>
           </label>
         </div>
-      </section>
+      </div>
+    );
+  }
 
-      {/* Dashboard Widget Layout */}
-      <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4">
-        <div>
-          <h2 className="flex items-center gap-2 text-sm font-semibold">
-            <LayoutGrid className="h-4 w-4 text-[var(--accent)]" />
-            Today Dashboard Widget Layout
-          </h2>
-          <p className="text-xs text-[var(--text-muted)]">
-            Choose which widgets appear on your Today view and reorder them to match your workflow.
-          </p>
-        </div>
-
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs">
-          {sortedWidgets.map((w, idx) => (
-            <div
-              key={w.id}
-              className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 px-3 py-2"
+  if (page === 'reminders') {
+    return (
+      <div className="mx-auto max-w-2xl space-y-5 pb-10">
+        <SubPageHeader title="Reminders" subtitle="Default lead time & Pomodoro alert chime" />
+        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4 text-sm">
+          <label className="block space-y-1.5">
+            <span className="font-semibold text-[var(--text-secondary)]">Default reminder lead time</span>
+            <select
+              value={prefs.defaultReminderMinutes}
+              onChange={(e) =>
+                void updatePreferences({ defaultReminderMinutes: Number(e.target.value) })
+              }
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5"
             >
-              <span className="font-medium text-[var(--text-primary)]">{w.label}</span>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => moveWidgetOrder(idx, -1)}
-                  disabled={idx === 0}
-                  aria-label={`Move ${w.label} up`}
-                  className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] disabled:opacity-30"
-                >
-                  <ArrowUp className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => moveWidgetOrder(idx, 1)}
-                  disabled={idx === sortedWidgets.length - 1}
-                  aria-label={`Move ${w.label} down`}
-                  className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] disabled:opacity-30"
-                >
-                  <ArrowDown className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => toggleWidgetVisibility(w.id)}
-                  aria-label={`${w.visible ? 'Hide' : 'Show'} ${w.label}`}
-                  className={`rounded p-1 ${
-                    w.visible ? 'text-emerald-600 dark:text-emerald-400' : 'text-[var(--text-muted)]'
-                  }`}
-                >
-                  {w.visible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                </button>
+              <option value={0}>At due time</option>
+              <option value={5}>5 minutes before</option>
+              <option value={15}>15 minutes before</option>
+              <option value={30}>30 minutes before</option>
+              <option value={60}>1 hour before</option>
+            </select>
+          </label>
+
+          <label className="flex cursor-pointer items-center justify-between gap-3 pt-2">
+            <div>
+              <div className="font-semibold text-[var(--text-primary)]">Alert sound</div>
+              <div className="text-xs text-[var(--text-muted)]">
+                Play gentle chime on reminders and completed focus sessions
               </div>
             </div>
-          ))}
-        </div>
-      </section>
-
-      {/* AI Assistant Preferences (No credentials or API keys exposed) */}
-      <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4">
-        <h2 className="flex items-center gap-2 text-sm font-semibold">
-          <Bot className="h-4 w-4 text-[var(--accent)]" />
-          AI Assistant Preferences
-        </h2>
-
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 text-xs">
-          {([
-            {
-              id: 'heuristic',
-              title: 'Offline Heuristic',
-              desc: '100% local, instant, zero API calls',
-            },
-            {
-              id: 'ollama',
-              title: 'Ollama (Local LLM)',
-              desc: 'Self-hosted local models',
-            },
-            {
-              id: 'gemini',
-              title: 'Google Gemini',
-              desc: geminiAvailable
-                ? 'Configured via environment'
-                : 'Falls back to Heuristic if unconfigured',
-            },
-          ] as const).map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() =>
-                updateAISettings({ ...aiSettings, preferredProvider: opt.id as AIProviderType })
+            <input
+              type="checkbox"
+              checked={prefs.pomodoro.soundEnabled}
+              onChange={(e) =>
+                void updatePreferences({
+                  pomodoro: { ...prefs.pomodoro, soundEnabled: e.target.checked },
+                })
               }
-              className={`rounded-xl border p-3 text-left transition ${
-                aiSettings.preferredProvider === opt.id
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40'
+              className="h-5 w-5 accent-[var(--accent)]"
+            />
+          </label>
+        </div>
+      </div>
+    );
+  }
+
+  if (page === 'notifications') {
+    return (
+      <div className="mx-auto max-w-2xl space-y-5 pb-10">
+        <SubPageHeader
+          title="Notifications"
+          subtitle="System reminders & 5:00 AM – 11:00 PM AI Coach nudges"
+        />
+        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4 text-sm">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <div className="font-semibold text-[var(--text-primary)]">Task &amp; Pomodoro Notifications</div>
+              <div className="text-xs text-[var(--text-muted)]">
+                High-priority alerts for scheduled tasks and Pomodoro timers
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleToggleNotifications()}
+              className={`rounded-xl px-4 py-2 text-xs font-semibold transition ${
+                prefs.notificationsEnabled
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
               }`}
             >
-              <div className="font-semibold text-[var(--text-primary)]">{opt.title}</div>
-              <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">{opt.desc}</div>
+              {prefs.notificationsEnabled ? 'Enabled' : 'Enable Notifications'}
             </button>
-          ))}
-        </div>
+          </div>
 
-        {aiSettings.preferredProvider === 'ollama' && (
-          <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3 text-xs">
-            <label className="block space-y-1">
-              <span>Model Name</span>
-              {ollamaModels.length > 0 ? (
-                <select
-                  value={aiSettings.ollamaModel}
-                  onChange={(e) =>
-                    updateAISettings({ ...aiSettings, ollamaModel: e.target.value })
-                  }
-                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5"
-                >
-                  {ollamaModels.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  type="text"
-                  value={aiSettings.ollamaModel}
-                  onChange={(e) =>
-                    updateAISettings({ ...aiSettings, ollamaModel: e.target.value })
-                  }
-                  placeholder="llama3.2"
-                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5"
-                />
-              )}
-            </label>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleTestOllama}
-                disabled={testingOllama}
-                className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-1.5 font-semibold text-white"
-              >
-                {testingOllama ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <RefreshCw className="h-3.5 w-3.5" />
-                )}
-                Test & Fetch Models
-              </button>
-              {ollamaStatus && <span className="text-[var(--text-secondary)]">{ollamaStatus}</span>}
+          <label className="flex cursor-pointer items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-4">
+            <div>
+              <div className="font-semibold text-[var(--text-primary)]">
+                AI Coach Routine Nudges (5 AM – 11 PM)
+              </div>
+              <div className="text-xs text-[var(--text-muted)]">
+                Nudges during your free or study windows; strictly silenced from 11 PM to 5 AM
+              </div>
             </div>
-          </div>
-        )}
+            <input
+              type="checkbox"
+              checked={prefs.aiCoachNotificationsEnabled}
+              onChange={(e) =>
+                void updatePreferences({ aiCoachNotificationsEnabled: e.target.checked })
+              }
+              className="h-5 w-5 accent-[var(--accent)]"
+            />
+          </label>
 
-        {aiSettings.preferredProvider === 'gemini' && (
-          <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-3 text-xs">
-            <label className="block space-y-1">
-              <span>Gemini Model</span>
-              <select
-                value={aiSettings.geminiModel}
-                onChange={(e) =>
-                  updateAISettings({ ...aiSettings, geminiModel: e.target.value })
-                }
-                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5"
-              >
-                <option value="gemini-2.5-flash">gemini-2.5-flash (Free Tier)</option>
-                <option value="gemini-2.0-flash">gemini-2.0-flash (Free Tier)</option>
-              </select>
-            </label>
-            <p className="text-[11px] text-[var(--text-muted)]">
-              API credentials are managed privately via server/environment configuration.
-              If rate-limited (HTTP 429) or unconfigured, Cadence automatically falls back to the Offline Heuristic Engine.
-            </p>
+          <div className="border-t border-[var(--border-subtle)] pt-4">
+            <button
+              type="button"
+              onClick={() => void handleTestNotification()}
+              className="inline-flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-2 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <Bell className="h-4 w-4 text-[var(--accent)]" />
+              Send Test Notification
+            </button>
           </div>
-        )}
-      </section>
-
-      {/* Notifications */}
-      <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 flex items-center justify-between gap-4">
-        <div>
-          <h2 className="flex items-center gap-2 text-sm font-semibold">
-            <Bell className="h-4 w-4 text-[var(--accent)]" />
-            Browser & Pomodoro Notifications
-          </h2>
-          <p className="text-xs text-[var(--text-muted)]">
-            Alerts before scheduled tasks and when Pomodoro focus sprints finish.
-          </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void handleToggleNotifications()}
-          className={`rounded-xl px-4 py-2 text-xs font-semibold transition ${
-            prefs.notificationsEnabled
-              ? 'bg-emerald-600 text-white'
-              : 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-          }`}
-        >
-          {prefs.notificationsEnabled ? 'Enabled' : 'Enable Notifications'}
-        </button>
-      </section>
+      </div>
+    );
+  }
 
-      {/* Export / Import & Local Storage Quota */}
-      <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="flex items-center gap-2 text-sm font-semibold">
-            <HardDrive className="h-4 w-4 text-[var(--accent)]" />
-            Backup, Export/Import & Local Storage
-          </h2>
-          <span className="text-xs text-[var(--text-muted)]">
+  if (page === 'backup') {
+    return (
+      <div className="mx-auto max-w-2xl space-y-5 pb-10">
+        <SubPageHeader title="Backup & Export" subtitle="JSON/CSV backups & local storage" />
+        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4">
+          <div className="text-xs text-[var(--text-muted)]">
             Attachments used: {(attachBytes / (1024 * 1024)).toFixed(2)} MB /{' '}
             {ATTACHMENT_LIMITS.ADVISORY_TOTAL_BYTES / (1024 * 1024)} MB advisory
-          </span>
+          </div>
+          <div className="flex flex-wrap gap-2.5 text-sm">
+            <button
+              type="button"
+              onClick={() => void handleExportJson()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 font-semibold text-white"
+            >
+              <Download className="h-4 w-4" />
+              Export JSON
+            </button>
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-2 font-medium"
+            >
+              <Download className="h-4 w-4" />
+              Export CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => jsonInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-2 font-medium"
+            >
+              <Upload className="h-4 w-4" />
+              Import JSON
+            </button>
+            <button
+              type="button"
+              onClick={() => csvInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-2 font-medium"
+            >
+              <Upload className="h-4 w-4" />
+              Import CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadSampleData()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] px-4 py-2 font-medium hover:bg-[var(--bg-elevated)]"
+            >
+              <Check className="h-4 w-4 text-emerald-500" />
+              Load Sample Data
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (window.confirm('Clear all local workspace tasks and data?')) {
+                  void resetWorkspace();
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2 font-medium text-red-500"
+            >
+              <Trash2 className="h-4 w-4" />
+              Reset Workspace
+            </button>
+
+            <input
+              ref={jsonInputRef}
+              type="file"
+              accept="application/json,.json"
+              className="hidden"
+              onChange={handleImportJson}
+            />
+            <input
+              ref={csvInputRef}
+              type="file"
+              accept="text/csv,.csv"
+              className="hidden"
+              onChange={handleImportCsv}
+            />
+          </div>
         </div>
+      </div>
+    );
+  }
 
-        <div className="flex flex-wrap gap-2 text-xs">
-          <button
-            type="button"
-            onClick={handleExportJson}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-2 font-semibold text-white"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Export JSON Backup
-          </button>
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 font-medium"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Export Tasks CSV
-          </button>
-          <button
-            type="button"
-            onClick={() => jsonInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 font-medium"
-          >
-            <Upload className="h-3.5 w-3.5" />
-            Import JSON
-          </button>
-          <button
-            type="button"
-            onClick={() => csvInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 font-medium"
-          >
-            <Upload className="h-3.5 w-3.5" />
-            Import CSV
-          </button>
-          <button
-            type="button"
-            onClick={() => void loadSampleData()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] px-3.5 py-2 font-medium hover:bg-[var(--bg-elevated)]"
-          >
-            <Check className="h-3.5 w-3.5 text-emerald-500" />
-            Load Sample Workspace
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (window.confirm('Clear all local workspace tasks and data?')) {
-                void resetWorkspace();
-              }
-            }}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2 font-medium text-red-500"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            Reset Workspace
-          </button>
+  if (page === 'about' || page === 'whats_new') {
+    return (
+      <div className="mx-auto max-w-2xl space-y-5 pb-10">
+        <SubPageHeader
+          title={page === 'about' ? 'About Cadence' : "What's New"}
+          subtitle="Free-forever AI Productivity & Personal Planner"
+        />
+        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-3 text-sm text-[var(--text-secondary)]">
+          <div className="font-semibold text-[var(--text-primary)]">
+            Version: {import.meta.env.VITE_APP_VERSION || '1.0.0'}
+          </div>
+          {page === 'about' ? (
+            <p>
+              Cadence combines fast Inbox task capture, Google Calendar integration, routine-aware AI coaching, habit streaks, and Pomodoro focus sprints—100% free with zero paywalls.
+            </p>
+          ) : (
+            <ul className="list-disc pl-5 space-y-1.5">
+              <li>Personalized 2-step role &amp; daily routine onboarding.</li>
+              <li>Clean 5-tab navigation bar with Floating + Task Creator &amp; sub-tasks.</li>
+              <li>Google Calendar two-way event &amp; task sync.</li>
+              <li>Dedicated AI Coach tab with 5 AM – 11 PM smart routine notifications.</li>
+              <li>4-color Cadence App Icon switcher &amp; grouped Settings.</li>
+            </ul>
+          )}
+        </div>
+      </div>
+    );
+  }
 
-          <input
-            ref={jsonInputRef}
-            type="file"
-            accept="application/json,.json"
-            className="hidden"
-            onChange={handleImportJson}
+  // Root Grouped Settings List
+  return (
+    <div className="mx-auto max-w-2xl space-y-6 pb-10">
+      <div>
+        <h1 className="text-[22px] font-bold tracking-tight text-[var(--text-primary)]">Settings</h1>
+        <p className="text-sm text-[var(--text-muted)]">
+          Customize your workspace, routine, notifications, and appearance.
+        </p>
+      </div>
+
+      {/* Top / General Section */}
+      <section className="space-y-2">
+        <h2 className="px-1 text-xs font-bold uppercase tracking-wider text-sky-600 dark:text-sky-400">
+          General
+        </h2>
+        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+          <SettingsRow
+            icon={<User className="h-5 w-5 text-sky-500" />}
+            label="Account"
+            value={profile.name || 'Set up'}
+            onClick={() => setPage('account')}
           />
-          <input
-            ref={csvInputRef}
-            type="file"
-            accept="text/csv,.csv"
-            className="hidden"
-            onChange={handleImportCsv}
+          <SettingsRow
+            icon={<Sliders className="h-5 w-5 text-slate-500" />}
+            label="General"
+            value={prefs.timeFormat}
+            onClick={() => setPage('general')}
+          />
+          <SettingsRow
+            icon={<Calendar className="h-5 w-5 text-emerald-500" />}
+            label="Calendar"
+            onClick={() => setPage('calendar')}
           />
         </div>
       </section>
+
+      {/* Personalization Section */}
+      <section className="space-y-2">
+        <h2 className="px-1 text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+          Personalization
+        </h2>
+        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+          <SettingsRow
+            icon={<Palette className="h-5 w-5 text-indigo-500" />}
+            label="Theme"
+            value={prefs.themeMode}
+            onClick={() => setPage('theme')}
+          />
+          <SettingsRow
+            icon={<Smartphone className="h-5 w-5 text-purple-500" />}
+            label="App Icon"
+            value={APP_ICON_VARIANTS.find((v) => v.id === prefs.appIcon)?.label}
+            onClick={() => setPage('app_icon')}
+          />
+          <SettingsRow
+            icon={<Type className="h-5 w-5 text-blue-500" />}
+            label="Text Size"
+            value={prefs.fontSize === 'sm' ? 'Normal' : prefs.fontSize === 'md' ? 'Large' : 'Extra Large'}
+            onClick={() => setPage('text_size')}
+          />
+          <SettingsRow
+            icon={<Navigation className="h-5 w-5 text-teal-500" />}
+            label="Navigation bar"
+            onClick={() => setPage('navbar')}
+          />
+          <SettingsRow
+            icon={<PlusSquare className="h-5 w-5 text-amber-500" />}
+            label="Quick Add"
+            onClick={() => setPage('quick_add')}
+          />
+        </div>
+      </section>
+
+      {/* Productivity Section */}
+      <section className="space-y-2">
+        <h2 className="px-1 text-xs font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+          Productivity
+        </h2>
+        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+          <SettingsRow
+            icon={<Flame className="h-5 w-5 text-orange-500" />}
+            label="Productivity"
+            value={`${prefs.dailyTaskGoal}/day`}
+            onClick={() => setPage('productivity')}
+          />
+          <SettingsRow
+            icon={<Clock className="h-5 w-5 text-rose-500" />}
+            label="Reminders"
+            value={`${prefs.defaultReminderMinutes}m`}
+            onClick={() => setPage('reminders')}
+          />
+          <SettingsRow
+            icon={<Bell className="h-5 w-5 text-emerald-500" />}
+            label="Notifications"
+            value={prefs.notificationsEnabled ? 'On' : 'Off'}
+            onClick={() => setPage('notifications')}
+          />
+        </div>
+      </section>
+
+      {/* More Section */}
+      <section className="space-y-2">
+        <h2 className="px-1 text-xs font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+          More
+        </h2>
+        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+          <SettingsRow
+            icon={<Download className="h-5 w-5 text-slate-500" />}
+            label="Backup & Export"
+            onClick={() => setPage('backup')}
+          />
+          <SettingsRow
+            icon={<Info className="h-5 w-5 text-sky-500" />}
+            label="About"
+            onClick={() => setPage('about')}
+          />
+          <SettingsRow
+            icon={<Sparkles className="h-5 w-5 text-purple-500" />}
+            label="What's New"
+            onClick={() => setPage('whats_new')}
+          />
+        </div>
+      </section>
+
+      {/* Bottom Log out */}
+      <div className="pt-2 text-center space-y-1.5">
+        <button
+          type="button"
+          onClick={() => void signOut()}
+          className="inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-red-500/30 bg-red-500/10 py-3.5 text-[16px] font-semibold text-red-600 dark:text-red-400 hover:bg-red-500/20"
+        >
+          <LogOut className="h-5 w-5" />
+          Log out
+        </button>
+        {authUser?.email && (
+          <div className="text-xs text-[var(--text-muted)]">
+            Signed in as {authUser.email}
+          </div>
+        )}
+      </div>
     </div>
   );
 };

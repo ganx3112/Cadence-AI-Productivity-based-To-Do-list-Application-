@@ -67,18 +67,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const entries = useMemo<CommandEntry[]>(() => {
     const navs: CommandEntry[] = [
       {
-        id: 'nav-today',
-        label: "Go to Today's Focus",
-        group: 'Navigation',
-        icon: <Sun className="h-4 w-4 text-amber-500" />,
-        run: () => setActiveNav({ kind: 'today' }),
-      },
-      {
         id: 'nav-inbox',
         label: 'Go to Inbox',
         group: 'Navigation',
         icon: <Inbox className="h-4 w-4 text-sky-500" />,
         run: () => setActiveNav({ kind: 'inbox' }),
+      },
+      {
+        id: 'nav-ai',
+        label: 'Go to AI Coach',
+        group: 'Navigation',
+        icon: <Bot className="h-4 w-4 text-[var(--accent)]" />,
+        run: () => setActiveNav({ kind: 'ai' }),
       },
       {
         id: 'nav-upcoming',

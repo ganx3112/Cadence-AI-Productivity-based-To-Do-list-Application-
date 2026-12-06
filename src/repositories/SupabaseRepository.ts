@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { createEmptyWorkspace, getDefaultPreferences } from '../data/seedData';
+import { createEmptyWorkspace, mergePreferences } from '../data/seedData';
 import { supabase } from '../services/supabase';
 import type {
   AppNotification,
@@ -85,7 +85,6 @@ export class SupabaseRepository implements IDataRepository {
       this.client.from('user_preferences').select('preferences').eq('user_id', user.id).maybeSingle(),
     ]);
 
-    const defaults = getDefaultPreferences();
     const empty = createEmptyWorkspace();
 
     const tasks: Task[] = (tasksRes.data ?? []).map((r: Record<string, any>) => ({
@@ -211,9 +210,7 @@ export class SupabaseRepository implements IDataRepository {
     }));
 
     const storedPrefs = prefsRes.data?.preferences as Partial<UserPreferences> | undefined;
-    const preferences: UserPreferences = storedPrefs
-      ? { ...defaults, ...storedPrefs }
-      : defaults;
+    const preferences: UserPreferences = mergePreferences(storedPrefs);
 
     return {
       tasks,

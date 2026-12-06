@@ -11,6 +11,7 @@ import {
   Lock,
   Mail,
 } from 'lucide-react';
+import { startGoogleOAuthFlow } from '../../services/googleCalendar';
 import { supabase } from '../../services/supabase';
 import { useAppStore } from '../../store/useAppStore';
 import { CadenceLogo } from '../common/CadenceLogo';
@@ -121,7 +122,7 @@ export const AuthPage: React.FC = () => {
           return;
         }
         pushToast('Signed in successfully');
-        setActiveNav({ kind: 'today' });
+        setActiveNav({ kind: 'inbox' });
       } else if (mode === 'signup') {
         const { data, error } = await supabase.auth.signUp({
           email: trimmedEmail,
@@ -136,7 +137,7 @@ export const AuthPage: React.FC = () => {
         }
         if (data.session) {
           pushToast('Account created! Welcome to Cadence.');
-          setActiveNav({ kind: 'today' });
+          setActiveNav({ kind: 'inbox' });
         } else {
           setSuccessMsg(
             `Account created for ${trimmedEmail}. Please check your email inbox to confirm your account before signing in.`
@@ -163,7 +164,7 @@ export const AuthPage: React.FC = () => {
         }
         clearPasswordRecovery();
         pushToast('Password updated successfully');
-        setActiveNav({ kind: 'today' });
+        setActiveNav({ kind: 'inbox' });
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'An unexpected error occurred.');
@@ -185,36 +186,10 @@ export const AuthPage: React.FC = () => {
 
     setOauthBusy(true);
     try {
-      if (Capacitor.isNativePlatform()) {
-        const { data, error } = await supabase.auth.signInWithOAuth({
-          provider: 'google',
-          options: {
-            redirectTo: 'com.cadence.app://login-callback',
-            skipBrowserRedirect: true,
-          },
-        });
-        if (error) {
-          setErrorMsg(error.message);
-          setOauthBusy(false);
-          return;
-        }
-        if (data?.url) {
-          await Browser.open({ url: data.url });
-        } else {
-          setErrorMsg('Unable to start Google sign-in: missing OAuth URL.');
-          setOauthBusy(false);
-        }
-      } else {
-        const { error } = await supabase.auth.signInWithOAuth({
-          provider: 'google',
-          options: {
-            redirectTo: window.location.origin,
-          },
-        });
-        if (error) {
-          setErrorMsg(error.message);
-          setOauthBusy(false);
-        }
+      const res = await startGoogleOAuthFlow();
+      if (res.error) {
+        setErrorMsg(res.error);
+        setOauthBusy(false);
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to start Google sign-in.');
@@ -306,7 +281,7 @@ export const AuthPage: React.FC = () => {
               </p>
               <button
                 type="button"
-                onClick={() => setActiveNav({ kind: 'today' })}
+                onClick={() => setActiveNav({ kind: 'inbox' })}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-3 py-1.5 font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />

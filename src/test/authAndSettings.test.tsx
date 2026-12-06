@@ -17,7 +17,7 @@ describe('AuthPage and SettingsView security refactoring', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('Settings & Personalization')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Settings' })).toBeInTheDocument();
     });
 
     expect(screen.queryByPlaceholderText('https://your-project.supabase.co')).not.toBeInTheDocument();
@@ -29,9 +29,10 @@ describe('AuthPage and SettingsView security refactoring', () => {
     expect(screen.queryByRole('button', { name: /^Sign In$/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Sign Up$/i })).not.toBeInTheDocument();
 
-    expect(screen.getByText(/Themes, Layout & Accessibility/i)).toBeInTheDocument();
-    expect(screen.getByText(/Today Dashboard Widget Layout/i)).toBeInTheDocument();
-    expect(screen.getByText(/Browser & Pomodoro Notifications/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Account/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /App Icon/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Notifications/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Log out/i })).toBeInTheDocument();
   });
 
   it('renders standalone AuthPage with Sign In, Sign Up, and Forgot Password flows', async () => {
