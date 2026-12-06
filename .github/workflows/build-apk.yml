@@ -1,4 +1,4 @@
-name: Build Android Debug APK
+name: Build Android Debug APK & Publish OTA
 
 on:
   push:
@@ -7,11 +7,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-android-apk:
-    name: Build Debug APK
+    name: Build Debug APK & OTA Bundle
     runs-on: ubuntu-latest
 
     steps:
@@ -34,12 +34,47 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Generate OTA version
+        run: echo "OTA_VERSION=1.0.${{ github.run_number }}" >> "$GITHUB_ENV"
+
       - name: Build web bundle
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
           VITE_GEMINI_API_KEY: ${{ secrets.VITE_GEMINI_API_KEY }}
+          VITE_APP_VERSION: ${{ env.OTA_VERSION }}
         run: npm run build
+
+      - name: Package OTA update bundle and version manifest
+        run: |
+          (cd dist && zip -r ../dist.zip .)
+          printf '{"version":"%s","url":"https://github.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/releases/latest/download/dist.zip"}\n' "$OTA_VERSION" > version.json
+          cat version.json
+
+      - name: Cache deterministic Android debug keystore
+        uses: actions/cache@v4
+        with:
+          path: android/app/cadence-debug.keystore
+          key: cadence-android-debug-keystore-v1
+
+      - name: Prepare deterministic Android keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/cadence-debug.keystore
+          elif [ ! -f android/app/cadence-debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore android/app/cadence-debug.keystore \
+              -storetype PKCS12 \
+              -alias cadence-debug \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass cadence-debug-keystore \
+              -keypass cadence-debug-keystore \
+              -dname "CN=Cadence, OU=Mobile, O=Cadence, L=Unknown, S=Unknown, C=US"
+          fi
 
       - name: Sync Capacitor Android project
         run: npx cap sync android
@@ -49,6 +84,10 @@ jobs:
 
       - name: Build Android debug APK
         working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || 'cadence-debug-keystore' }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'cadence-debug' }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || 'cadence-debug-keystore' }}
         run: ./gradlew assembleDebug
 
       - name: Upload debug APK artifact
@@ -57,3 +96,14 @@ jobs:
           name: app-debug
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Publish or update latest GitHub Release for OTA
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest dist.zip version.json --clobber
+            gh release edit latest --title "Latest Release ($OTA_VERSION)" --notes "Live OTA bundle for version $OTA_VERSION" --latest
+          else
+            gh release create latest dist.zip version.json --title "Latest Release ($OTA_VERSION)" --notes "Live OTA bundle for version $OTA_VERSION" --latest
+          fi

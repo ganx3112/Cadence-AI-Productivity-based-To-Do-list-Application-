@@ -22,8 +22,32 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    def cadenceKeystoreFile = file(System.getenv("ANDROID_KEYSTORE_PATH") ?: "cadence-debug.keystore")
+    def cadenceStorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "cadence-debug-keystore"
+    def cadenceKeyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "cadence-debug"
+    def cadenceKeyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: "cadence-debug-keystore"
+
+    if (cadenceKeystoreFile.exists()) {
+        signingConfigs {
+            cadenceDebug {
+                storeFile cadenceKeystoreFile
+                storePassword cadenceStorePassword
+                keyAlias cadenceKeyAlias
+                keyPassword cadenceKeyPassword
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (cadenceKeystoreFile.exists()) {
+                signingConfig signingConfigs.cadenceDebug
+            }
+        }
         release {
+            if (cadenceKeystoreFile.exists()) {
+                signingConfig signingConfigs.cadenceDebug
+            }
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }

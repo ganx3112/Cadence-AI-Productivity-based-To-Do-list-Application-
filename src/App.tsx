@@ -1,4 +1,6 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { CapacitorUpdater } from '@capgo/capacitor-updater';
 import {
   Bell,
   Bot,
@@ -22,6 +24,7 @@ import { AuthPage } from './components/auth/AuthPage';
 import { CadenceLogo } from './components/common/CadenceLogo';
 import { NotificationPermissionModal } from './components/common/NotificationPermissionModal';
 import { ToastStack } from './components/common/ToastStack';
+import { UpdateModal } from './components/common/UpdateModal';
 import { CommandPalette } from './components/layout/CommandPalette';
 import { NotificationsPopover } from './components/layout/NotificationsPopover';
 import { Sidebar } from './components/layout/Sidebar';
@@ -452,9 +455,16 @@ const AppShell: React.FC = () => {
 };
 
 export function App() {
+  useEffect(() => {
+    if (Capacitor.isNativePlatform()) {
+      void CapacitorUpdater.notifyAppReady().catch(() => {});
+    }
+  }, []);
+
   return (
     <AppProvider>
       <AppShell />
+      <UpdateModal />
     </AppProvider>
   );
 }
