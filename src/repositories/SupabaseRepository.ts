@@ -32,10 +32,17 @@ export class SupabaseRepository implements IDataRepository {
     this.client = supabase;
   }
 
-  async init(): Promise<void> {
-    await this.localFallback.init();
-    const { data } = await this.client.auth.getUser();
-    this.userId = data.user?.id ?? null;
+  async init(knownUserId?: string): Promise<void> {
+    if (knownUserId) {
+      this.userId = knownUserId;
+      await this.localFallback.init();
+      return;
+    }
+    const [, userRes] = await Promise.all([
+      this.localFallback.init(),
+      this.client.auth.getUser(),
+    ]);
+    this.userId = userRes.data.user?.id ?? null;
   }
 
   async getCurrentUser(): Promise<AuthUser | null> {
@@ -53,10 +60,16 @@ export class SupabaseRepository implements IDataRepository {
     return this.userId;
   }
 
-  async loadSnapshot(): Promise<WorkspaceSnapshot> {
-    const user = await this.getCurrentUser();
-    if (!user) {
-      return this.localFallback.loadSnapshot();
+  async loadSnapshot(knownUserId?: string): Promise<WorkspaceSnapshot> {
+    let resolvedUserId = knownUserId ?? this.userId;
+    if (!resolvedUserId) {
+      const user = await this.getCurrentUser();
+      if (!user) {
+        return this.localFallback.loadSnapshot();
+      }
+      resolvedUserId = user.id;
+    } else {
+      this.userId = resolvedUserId;
     }
 
     const [
@@ -82,7 +95,11 @@ export class SupabaseRepository implements IDataRepository {
       this.client.from('goals').select('*'),
       this.client.from('focus_sessions').select('*'),
       this.client.from('notifications').select('*').order('created_at', { ascending: false }),
-      this.client.from('user_preferences').select('preferences').eq('user_id', user.id).maybeSingle(),
+      this.client
+        .from('user_preferences')
+        .select('preferences')
+        .eq('user_id', resolvedUserId)
+        .maybeSingle(),
     ]);
 
     const empty = createEmptyWorkspace();

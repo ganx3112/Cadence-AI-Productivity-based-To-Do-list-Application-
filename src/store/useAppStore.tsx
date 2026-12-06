@@ -5,6 +5,13 @@ import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { createEmptyWorkspace, createSeedWorkspace, getDefaultPreferences, mergePreferences } from '../data/seedData';
 import { createActiveRepository } from '../repositories/RepositoryManager';
+import { IndexedDBRepository } from '../repositories/IndexedDBRepository';
+import { SupabaseRepository } from '../repositories/SupabaseRepository';
+import {
+  clearWorkspaceCache,
+  readWorkspaceCache,
+  writeWorkspaceCache,
+} from '../services/workspaceCache';
 import { loadAISettings, saveAISettings } from '../services/ai/AIService';
 import { applyAppIconVariant } from '../services/appIcon';
 import {
@@ -228,6 +235,7 @@ function createWorkspacePreservingTheme(): WorkspaceSnapshot {
 
 function clearAuthStoragePreservingTheme(): void {
   saveGoogleCalendarToken(null);
+  clearWorkspaceCache();
   try {
     const keysToRemove: string[] = [];
     for (let i = 0; i < localStorage.length; i += 1) {
@@ -252,6 +260,61 @@ function clearAuthStoragePreservingTheme(): void {
   }
 }
 
+const BOOT_TIMEOUT_MS = 5000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(label)), ms);
+    promise.then(
+      (val) => {
+        window.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function getInitialHydration(): {
+  hasCache: boolean;
+  snapshot: WorkspaceSnapshot;
+  authUser: AuthUser | null;
+} {
+  const cached = readWorkspaceCache();
+  const savedTheme = readStoredThemePreferences();
+  if (!cached) {
+    return {
+      hasCache: false,
+      snapshot: createWorkspacePreservingTheme(),
+      authUser: null,
+    };
+  }
+  if (isSupabaseConfigured && !cached.userId) {
+    return {
+      hasCache: false,
+      snapshot: createWorkspacePreservingTheme(),
+      authUser: null,
+    };
+  }
+  return {
+    hasCache: true,
+    snapshot: {
+      ...cached.snapshot,
+      preferences: mergePreferences({
+        ...cached.snapshot.preferences,
+        ...savedTheme,
+      }),
+    },
+    authUser:
+      isSupabaseConfigured && cached.userId
+        ? { id: cached.userId, email: cached.authEmail }
+        : null,
+  };
+}
+
 const ThemeSyncBridge: React.FC<{
   preferences: UserPreferences;
   active: boolean;
@@ -267,12 +330,14 @@ const ThemeSyncBridge: React.FC<{
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const outerTheme = useThemeOptional();
-  const [loading, setLoading] = useState(true);
+  const initialHydration = useMemo(() => getInitialHydration(), []);
+  const [loading, setLoading] = useState(!initialHydration.hasCache);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [repo, setRepo] = useState<IDataRepository | null>(null);
-  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(initialHydration.authUser);
   const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(false);
-  const [snapshot, setSnapshot] = useState<WorkspaceSnapshot>(createWorkspacePreservingTheme);
+  const [snapshot, setSnapshot] = useState<WorkspaceSnapshot>(initialHydration.snapshot);
+  const hasHydratedCacheRef = useRef(initialHydration.hasCache);
   const [aiSettings, setAISettings] = useState<AISettings>(loadAISettings);
   const [activeNav, setActiveNavState] = useState<ActiveNavView>(() => parseNavFromHash());
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -346,13 +411,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       email?: string;
       user_metadata?: Record<string, unknown>;
     }) => {
-      setLoading(true);
-      try {
+      if (!hasHydratedCacheRef.current) {
+        setLoading(true);
+      }
+
+      const performBoot = async () => {
         let supaUser: {
           id: string;
           email?: string;
           user_metadata?: Record<string, unknown>;
         } | null = null;
+        let activeRepo: IDataRepository;
+        let loaded: WorkspaceSnapshot;
+        let dbProfile: Partial<UserProfile> | null = null;
 
         if (isSupabaseConfigured && supabase) {
           let resolvedUser = knownUser ?? null;
@@ -366,11 +437,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
 
           if (!resolvedUser) {
+            resolvedUser = sessionData.session?.user ?? null;
+          }
+          if (!resolvedUser) {
             const { data } = await supabase.auth.getUser();
-            resolvedUser = data.user ?? sessionData.session?.user ?? null;
+            resolvedUser = data.user ?? null;
           }
 
           if (!resolvedUser) {
+            clearWorkspaceCache();
+            hasHydratedCacheRef.current = false;
             setAuthUser(null);
             setRepo(null);
             setSnapshot(createWorkspacePreservingTheme());
@@ -378,113 +454,162 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           supaUser = resolvedUser;
           setAuthUser({ id: resolvedUser.id, email: resolvedUser.email ?? '' });
-        } else {
-          setAuthUser(null);
-        }
 
-      const activeRepo = await createActiveRepository();
-      const loaded = await activeRepo.loadSnapshot();
-
-      if (supaUser) {
-        const meta = supaUser.user_metadata ?? {};
-        const metaProfile = (meta.cadence_profile ?? {}) as Partial<UserProfile>;
-        const cachedProfile = readCachedProfile(supaUser.id);
-        let dbProfile: Partial<UserProfile> | null = null;
-        if (supabase) {
-          try {
-            const { data: row } = await supabase
+          const supaRepo = new SupabaseRepository();
+          const [, loadedSnapshot, profileRes] = await Promise.all([
+            supaRepo.init(resolvedUser.id),
+            supaRepo.loadSnapshot(resolvedUser.id),
+            supabase
               .from('user_profiles')
               .select('name, avatar_url, avatar_color, gender, role, routine, onboarding_completed')
-              .eq('user_id', supaUser.id)
-              .maybeSingle();
-            if (row) {
-              dbProfile = {
-                name: row.name,
-                avatarUrl: row.avatar_url,
-                avatarColor: row.avatar_color,
-                gender: row.gender,
-                role: row.role,
-                routine: row.routine,
-                onboardingCompleted: Boolean(row.onboarding_completed),
-              };
-            }
-          } catch {
-            // Optional table; fallback cleanly to metadata/preferences/localStorage
+              .eq('user_id', resolvedUser.id)
+              .maybeSingle()
+              .then(
+                (r) => r,
+                () => ({ data: null })
+              ),
+          ]);
+
+          activeRepo = supaRepo;
+          loaded = loadedSnapshot;
+
+          const row = profileRes?.data as Record<string, any> | null;
+          if (row) {
+            dbProfile = {
+              name: row.name,
+              avatarUrl: row.avatar_url,
+              avatarColor: row.avatar_color,
+              gender: row.gender,
+              role: row.role,
+              routine: row.routine,
+              onboardingCompleted: Boolean(row.onboarding_completed),
+            };
+          }
+        } else {
+          setAuthUser(null);
+          activeRepo = await createActiveRepository();
+          loaded = await activeRepo.loadSnapshot();
+        }
+
+        if (supaUser) {
+          const meta = supaUser.user_metadata ?? {};
+          const metaProfile = (meta.cadence_profile ?? {}) as Partial<UserProfile>;
+          const cachedProfile = readCachedProfile(supaUser.id);
+
+          const googleName =
+            typeof meta.full_name === 'string'
+              ? meta.full_name
+              : typeof meta.name === 'string'
+              ? meta.name
+              : '';
+          const googleAvatar = typeof meta.avatar_url === 'string' ? meta.avatar_url : null;
+
+          const mergedProfile: UserProfile = {
+            ...loaded.preferences.profile,
+            ...metaProfile,
+            ...cachedProfile,
+            ...dbProfile,
+            name:
+              dbProfile?.name ||
+              cachedProfile?.name ||
+              metaProfile.name ||
+              loaded.preferences.profile.name ||
+              googleName,
+            avatarUrl:
+              dbProfile?.avatarUrl ??
+              cachedProfile?.avatarUrl ??
+              metaProfile.avatarUrl ??
+              loaded.preferences.profile.avatarUrl ??
+              googleAvatar,
+            routine: {
+              ...loaded.preferences.profile.routine,
+              ...(metaProfile.routine ?? {}),
+              ...(cachedProfile?.routine ?? {}),
+              ...(dbProfile?.routine ?? {}),
+            },
+            onboardingCompleted: Boolean(
+              dbProfile?.onboardingCompleted ||
+                cachedProfile?.onboardingCompleted ||
+                metaProfile.onboardingCompleted ||
+                meta.onboarding_completed ||
+                loaded.preferences.profile.onboardingCompleted
+            ),
+          };
+
+          loaded.preferences = mergePreferences({
+            ...loaded.preferences,
+            onboardingCompleted:
+              mergedProfile.onboardingCompleted || loaded.preferences.onboardingCompleted,
+            profile: mergedProfile,
+          });
+        } else {
+          const cachedLocal = readCachedProfile('local');
+          if (cachedLocal) {
+            loaded.preferences = mergePreferences({
+              ...loaded.preferences,
+              profile: {
+                ...loaded.preferences.profile,
+                ...cachedLocal,
+                routine: {
+                  ...loaded.preferences.profile.routine,
+                  ...(cachedLocal.routine ?? {}),
+                },
+              },
+            });
           }
         }
 
-        const googleName =
-          typeof meta.full_name === 'string'
-            ? meta.full_name
-            : typeof meta.name === 'string'
-            ? meta.name
-            : '';
-        const googleAvatar = typeof meta.avatar_url === 'string' ? meta.avatar_url : null;
-
-        const mergedProfile: UserProfile = {
-          ...loaded.preferences.profile,
-          ...metaProfile,
-          ...cachedProfile,
-          ...dbProfile,
-          name:
-            dbProfile?.name ||
-            cachedProfile?.name ||
-            metaProfile.name ||
-            loaded.preferences.profile.name ||
-            googleName,
-          avatarUrl:
-            dbProfile?.avatarUrl ??
-            cachedProfile?.avatarUrl ??
-            metaProfile.avatarUrl ??
-            loaded.preferences.profile.avatarUrl ??
-            googleAvatar,
-          routine: {
-            ...loaded.preferences.profile.routine,
-            ...(metaProfile.routine ?? {}),
-            ...(cachedProfile?.routine ?? {}),
-            ...(dbProfile?.routine ?? {}),
-          },
-          onboardingCompleted: Boolean(
-            dbProfile?.onboardingCompleted ||
-              cachedProfile?.onboardingCompleted ||
-              metaProfile.onboardingCompleted ||
-              meta.onboarding_completed ||
-              loaded.preferences.profile.onboardingCompleted
-          ),
-        };
-
-        loaded.preferences = mergePreferences({
-          ...loaded.preferences,
-          onboardingCompleted: mergedProfile.onboardingCompleted || loaded.preferences.onboardingCompleted,
-          profile: mergedProfile,
+        hasHydratedCacheRef.current = true;
+        writeWorkspaceCache({
+          userId: supaUser?.id ?? null,
+          authEmail: supaUser?.email ?? '',
+          updatedAt: Date.now(),
+          snapshot: loaded,
         });
-      } else {
-        const cachedLocal = readCachedProfile('local');
-        if (cachedLocal) {
-          loaded.preferences = mergePreferences({
-            ...loaded.preferences,
-            profile: {
-              ...loaded.preferences.profile,
-              ...cachedLocal,
-              routine: {
-                ...loaded.preferences.profile.routine,
-                ...(cachedLocal.routine ?? {}),
-              },
-            },
-          });
-        }
-      }
+        setRepo(activeRepo);
+        setSnapshot(loaded);
+      };
 
-      setRepo(activeRepo);
-      setSnapshot(loaded);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+      try {
+        await withTimeout(
+          performBoot(),
+          BOOT_TIMEOUT_MS,
+          'Workspace startup sync timed out after 5s'
+        );
+      } catch {
+        // Never leave the skeleton hanging; keep cached UI or fallback to local storage
+        if (!hasHydratedCacheRef.current) {
+          try {
+            const fallbackRepo = new IndexedDBRepository();
+            await fallbackRepo.init();
+            const fallbackSnap = await fallbackRepo.loadSnapshot();
+            setRepo(fallbackRepo);
+            setSnapshot(fallbackSnap);
+          } catch {
+            // keep initial workspace snapshot if fallback also fails
+          }
+        }
+      } finally {
+        setLoading(false);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     void bootRepository();
   }, [bootRepository]);
+
+  // Keep cadence_cache_v1 fresh whenever active workspace snapshot changes
+  useEffect(() => {
+    if (!repo) return;
+    writeWorkspaceCache({
+      userId: authUser?.id ?? null,
+      authEmail: authUser?.email ?? '',
+      updatedAt: Date.now(),
+      snapshot,
+    });
+  }, [authUser, repo, snapshot]);
 
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) return;
@@ -499,6 +624,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (event !== 'SIGNED_OUT' && isAuthenticatingRef.current) {
           return;
         }
+        clearWorkspaceCache();
+        hasHydratedCacheRef.current = false;
         setAuthUser(null);
         setPasswordRecoveryMode(false);
         saveGoogleCalendarToken(null);
@@ -684,6 +811,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     clearAuthStoragePreservingTheme();
     handledOAuthUrlsRef.current.clear();
+    hasHydratedCacheRef.current = false;
     isAuthenticatingRef.current = false;
     setIsAuthenticating(false);
     setAuthUser(null);
@@ -949,6 +1077,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     void updatePreferences({ googleCalendarSyncEnabled: false });
     pushToast('Google Calendar disconnected');
   }, [pushToast, updatePreferences]);
+
+  // Defer Google Calendar background sync by 2s so app startup stays non-blocking
+  useEffect(() => {
+    if (!googleCalendarToken || !repo) return;
+    const timer = window.setTimeout(() => {
+      void refreshGoogleCalendar();
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [googleCalendarToken, refreshGoogleCalendar, repo]);
 
   const createTask = useCallback(
     async (partial: Partial<Task> & { title: string }): Promise<Task> => {

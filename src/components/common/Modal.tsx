@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { X } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
+import { useBackButtonDismiss } from '../../hooks/useOutsideDismiss';
 
 interface ModalProps {
   open: boolean;
@@ -19,6 +20,8 @@ export const Modal: React.FC<ModalProps> = ({
   maxWidth = 'max-w-xl',
   children,
 }) => {
+  useBackButtonDismiss(open, onClose);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {

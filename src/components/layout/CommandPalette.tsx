@@ -14,6 +14,7 @@ import {
   Timer,
   Wand2,
 } from 'lucide-react';
+import { useBackButtonDismiss } from '../../hooks/useOutsideDismiss';
 import { useAppStore } from '../../store/useAppStore';
 
 interface CommandPaletteProps {
@@ -50,6 +51,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     canUndo,
   } = useAppStore();
   const [query, setQuery] = useState('');
+
+  useBackButtonDismiss(open, onClose);
 
   useEffect(() => {
     if (open) setQuery('');

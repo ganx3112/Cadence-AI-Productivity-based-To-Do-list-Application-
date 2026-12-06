@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { Bell, CheckCheck, Trash2 } from 'lucide-react';
+import { useBackButtonDismiss, useOutsideDismiss } from '../../hooks/useOutsideDismiss';
 import { useAppStore } from '../../store/useAppStore';
 
 interface NotificationsPopoverProps {
@@ -15,14 +16,29 @@ export const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({ open
     setSelectedTaskId,
   } = useAppStore();
 
+  const popoverRef = useRef<HTMLDivElement>(null);
+  useBackButtonDismiss(open, onClose);
+  useOutsideDismiss(popoverRef, open, onClose);
+
   if (!open) return null;
 
   return (
-    <div
-      className="fixed right-4 top-14 z-40 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-[var(--shadow-float)]"
-      role="region"
-      aria-label="Notifications and reminders center"
-    >
+    <>
+      <div
+        aria-hidden="true"
+        data-testid="notifications-backdrop"
+        onClick={(e) => {
+          e.stopPropagation();
+          onClose();
+        }}
+        className="fixed inset-0 z-[35] bg-transparent"
+      />
+      <div
+        ref={popoverRef}
+        className="fixed right-4 top-14 z-40 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-[var(--shadow-float)]"
+        role="region"
+        aria-label="Notifications and reminders center"
+      >
       <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
         <div className="flex items-center gap-1.5 text-xs font-semibold">
           <Bell className="h-3.5 w-3.5 text-[var(--accent)]" />
@@ -76,6 +92,7 @@ export const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({ open
           ))
         )}
       </div>
-    </div>
+      </div>
+    </>
   );
 };

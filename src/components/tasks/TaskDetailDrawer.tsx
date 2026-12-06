@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckSquare,
   Download,
@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { ATTACHMENT_LIMITS } from '../../repositories/IDataRepository';
 import { aiService } from '../../services/ai/AIService';
+import { useBackButtonDismiss, useOutsideDismiss } from '../../hooks/useOutsideDismiss';
 import { useAppStore } from '../../store/useAppStore';
 import type {
   EnergyLevel,
@@ -46,6 +47,11 @@ export const TaskDetailDrawer: React.FC = () => {
   const [newTag, setNewTag] = useState('');
   const [aiBusy, setAiBusy] = useState(false);
   const [recOpen, setRecOpen] = useState(false);
+  const drawerRef = useRef<HTMLElement>(null);
+
+  const closeDrawer = () => setSelectedTaskId(null);
+  useBackButtonDismiss(Boolean(task), closeDrawer);
+  useOutsideDismiss(drawerRef, Boolean(task), closeDrawer);
 
   useEffect(() => {
     if (task) {
@@ -179,10 +185,21 @@ export const TaskDetailDrawer: React.FC = () => {
   };
 
   return (
-    <aside
-      aria-label="Task details"
-      className="fixed inset-y-0 right-0 z-40 flex w-full max-w-md flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-float)]"
-    >
+    <>
+      <div
+        aria-hidden="true"
+        data-testid="task-detail-backdrop"
+        onClick={(e) => {
+          e.stopPropagation();
+          closeDrawer();
+        }}
+        className="fixed inset-0 z-[35] bg-slate-950/25 backdrop-blur-[1px]"
+      />
+      <aside
+        ref={drawerRef}
+        aria-label="Task details"
+        className="fixed inset-y-0 right-0 z-40 flex w-full max-w-md flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-float)]"
+      >
       {/* Header */}
       <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
         <div className="flex items-center gap-2">
@@ -697,5 +714,6 @@ export const TaskDetailDrawer: React.FC = () => {
         </div>
       </div>
     </aside>
+    </>
   );
 };

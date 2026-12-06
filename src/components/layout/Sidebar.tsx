@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Bot,
@@ -20,6 +20,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useBackButtonDismiss, useOutsideDismiss } from '../../hooks/useOutsideDismiss';
 import { useAppStore } from '../../store/useAppStore';
 import type { ActiveNavView } from '../../types/domain';
 import { cn } from '../../utils/cn';
@@ -47,6 +48,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) =
   const [newProjName, setNewProjName] = useState('');
   const [newProjColor, setNewProjColor] = useState('#4f46e5');
   const [isFolder, setIsFolder] = useState(false);
+  const createProjFormRef = useRef<HTMLFormElement>(null);
+
+  useBackButtonDismiss(mobileOpen, onCloseMobile);
+  useBackButtonDismiss(creatingProj, () => setCreatingProj(false));
+  useOutsideDismiss(createProjFormRef, creatingProj, () => setCreatingProj(false));
 
   const todayKey = toLocalDateKey();
 
@@ -198,7 +204,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) =
           </div>
 
           {creatingProj && (
-            <form onSubmit={handleAddProject} className="space-y-1.5 rounded-xl bg-[var(--bg-elevated)] p-2 text-xs">
+            <form
+              ref={createProjFormRef}
+              onSubmit={handleAddProject}
+              className="space-y-1.5 rounded-xl bg-[var(--bg-elevated)] p-2 text-xs"
+            >
               <input
                 autoFocus
                 value={newProjName}

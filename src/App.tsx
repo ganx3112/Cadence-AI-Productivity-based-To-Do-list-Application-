@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 import {
@@ -37,6 +38,7 @@ import { ProjectView } from './components/tasks/ProjectView';
 import { TaskCreatorSheet } from './components/tasks/TaskCreatorSheet';
 import { TaskDetailDrawer } from './components/tasks/TaskDetailDrawer';
 import { ThemeProvider } from './context/ThemeContext';
+import { dismissTopOverlay, useBackButtonDismiss, useOutsideDismiss } from './hooks/useOutsideDismiss';
 import { AppProvider, useAppStore } from './store/useAppStore';
 
 // Lazy-loaded heavy views (Calendar + Recharts Analytics)
@@ -80,8 +82,34 @@ const AppShell: React.FC = () => {
   const [notifOpen, setNotifOpen] = useState(false);
 
   const quickAddRef = useRef<HTMLInputElement | null>(null);
+  const searchContainerRef = useRef<HTMLDivElement | null>(null);
+  const activeNavRef = useRef(activeNav);
+  activeNavRef.current = activeNav;
   const unreadNotifs = snapshot.notifications.filter((n) => !n.read).length;
   const showNavLabels = snapshot.preferences.showNavLabels ?? true;
+
+  useBackButtonDismiss(searchExpanded, () => setSearchExpanded(false));
+  useOutsideDismiss(searchContainerRef, searchExpanded, () => setSearchExpanded(false));
+
+  // Android hardware back button: dismiss open popups/modals/drawers first
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    const listenerPromise = CapacitorApp.addListener('backButton', ({ canGoBack }) => {
+      if (dismissTopOverlay()) return;
+      if (activeNavRef.current.kind !== 'inbox' && activeNavRef.current.kind !== 'login') {
+        if (canGoBack && window.history.length > 1) {
+          window.history.back();
+        } else {
+          setActiveNav({ kind: 'inbox' });
+        }
+        return;
+      }
+      void CapacitorApp.exitApp();
+    });
+    return () => {
+      void listenerPromise.then((handle) => handle.remove());
+    };
+  }, [setActiveNav]);
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -302,7 +330,7 @@ const AppShell: React.FC = () => {
             </button>
 
             {searchExpanded ? (
-              <div className="flex flex-1 items-center gap-2">
+              <div ref={searchContainerRef} className="flex flex-1 items-center gap-2">
                 <div className="relative flex-1 max-w-md">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
                   <input

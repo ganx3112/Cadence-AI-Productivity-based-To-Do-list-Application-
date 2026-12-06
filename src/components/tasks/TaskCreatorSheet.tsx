@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Calendar, CheckSquare, Clock, Flag, Plus, Trash2, X } from 'lucide-react';
+import { useBackButtonDismiss } from '../../hooks/useOutsideDismiss';
 import { useAppStore } from '../../store/useAppStore';
 import type { Priority, Subtask } from '../../types/domain';
 import { createId } from '../../utils/cn';
@@ -31,6 +32,8 @@ export const TaskCreatorSheet: React.FC<TaskCreatorSheetProps> = ({
   const [subtaskDraft, setSubtaskDraft] = useState('');
   const [subtasks, setSubtasks] = useState<Subtask[]>([]);
   const [submitting, setSubmitting] = useState(false);
+
+  useBackButtonDismiss(open, onClose);
 
   const todayKey = toLocalDateKey();
   const tomorrowKey = addDays(todayKey, 1);

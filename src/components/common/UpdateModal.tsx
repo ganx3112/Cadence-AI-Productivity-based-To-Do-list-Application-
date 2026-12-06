@@ -60,10 +60,13 @@ export const UpdateModal: React.FC = () => {
       }
     };
 
-    void runCheck();
+    const timer = window.setTimeout(() => {
+      void runCheck();
+    }, 2000);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, []);
 

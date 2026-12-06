@@ -80,11 +80,16 @@ describe('UpdateModal OTA flow', () => {
 
     render(<UpdateModal />);
 
-    await waitFor(() => {
-      expect(
-        screen.getByRole('dialog', { name: 'Update Available (v1.0.2)' })
-      ).toBeInTheDocument();
-    });
+    expect(mockHttpGet).not.toHaveBeenCalled();
+
+    await waitFor(
+      () => {
+        expect(
+          screen.getByRole('dialog', { name: 'Update Available (v1.0.2)' })
+        ).toBeInTheDocument();
+      },
+      { timeout: 3500 }
+    );
 
     expect(mockHttpGet).toHaveBeenCalledTimes(1);
     const callArg = mockHttpGet.mock.calls[0][0] as { url: string };
@@ -123,9 +128,12 @@ describe('UpdateModal OTA flow', () => {
 
     render(<UpdateModal />);
 
-    await waitFor(() => {
-      expect(mockHttpGet).toHaveBeenCalledTimes(1);
-    });
+    await waitFor(
+      () => {
+        expect(mockHttpGet).toHaveBeenCalledTimes(1);
+      },
+      { timeout: 3500 }
+    );
     expect(screen.queryByRole('dialog', { name: /Update Available/i })).not.toBeInTheDocument();
   });
 

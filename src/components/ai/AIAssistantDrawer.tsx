@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { aiService } from '../../services/ai/AIService';
+import { useBackButtonDismiss, useOutsideDismiss } from '../../hooks/useOutsideDismiss';
 import { useAppStore } from '../../store/useAppStore';
 import type { AIChatMessage, ProposedTaskAction } from '../../types/ai';
 import { createId } from '../../utils/cn';
@@ -48,6 +49,10 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ open, onCl
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const drawerRef = useRef<HTMLElement>(null);
+
+  useBackButtonDismiss(open, onClose);
+  useOutsideDismiss(drawerRef, open, onClose);
 
   if (!open) return null;
 
@@ -132,10 +137,21 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ open, onCl
   };
 
   return (
-    <aside
-      aria-label="AI Productivity Assistant"
-      className="fixed inset-y-0 right-0 z-40 flex w-full max-w-md flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-float)]"
-    >
+    <>
+      <div
+        aria-hidden="true"
+        data-testid="ai-drawer-backdrop"
+        onClick={(e) => {
+          e.stopPropagation();
+          onClose();
+        }}
+        className="fixed inset-0 z-[35] bg-slate-950/25 backdrop-blur-[1px]"
+      />
+      <aside
+        ref={drawerRef}
+        aria-label="AI Productivity Assistant"
+        className="fixed inset-y-0 right-0 z-40 flex w-full max-w-md flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-float)]"
+      >
       <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
         <div className="flex items-center gap-2">
           <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
@@ -288,5 +304,6 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ open, onCl
         </button>
       </form>
     </aside>
+    </>
   );
 };
