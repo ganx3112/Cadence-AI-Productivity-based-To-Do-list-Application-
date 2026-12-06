@@ -13,7 +13,19 @@ export type ThemePreferences = Pick<
   | 'reducedMotion'
 >;
 
-export const THEME_STORAGE_KEY = 'cadence_theme_preferences';
+export const THEME_STORAGE_KEY = 'cadence_theme_pref';
+const LEGACY_THEME_STORAGE_KEY = 'cadence_theme_preferences';
+
+export function hasStoredThemePreference(): boolean {
+  try {
+    return Boolean(
+      localStorage.getItem(THEME_STORAGE_KEY) ??
+        localStorage.getItem(LEGACY_THEME_STORAGE_KEY)
+    );
+  } catch {
+    return false;
+  }
+}
 
 export function extractThemePreferences(
   prefs: Partial<UserPreferences> | null | undefined
@@ -33,10 +45,16 @@ export function extractThemePreferences(
 export function readStoredThemePreferences(): ThemePreferences {
   const defaults = extractThemePreferences(getDefaultPreferences());
   try {
-    const raw = localStorage.getItem(THEME_STORAGE_KEY);
+    const raw =
+      localStorage.getItem(THEME_STORAGE_KEY) ??
+      localStorage.getItem(LEGACY_THEME_STORAGE_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<ThemePreferences>;
-    return extractThemePreferences(parsed);
+    const normalized = extractThemePreferences(parsed);
+    if (!localStorage.getItem(THEME_STORAGE_KEY)) {
+      localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(normalized));
+    }
+    return normalized;
   } catch {
     return defaults;
   }

@@ -1,7 +1,6 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
-import { CapacitorUpdater } from '@capgo/capacitor-updater';
 import {
   Bell,
   Bot,
@@ -473,12 +472,6 @@ const AppShell: React.FC = () => {
 };
 
 export function App() {
-  useEffect(() => {
-    if (Capacitor.isNativePlatform()) {
-      void CapacitorUpdater.notifyAppReady().catch(() => {});
-    }
-  }, []);
-
   return (
     <ThemeProvider>
       <AppProvider>

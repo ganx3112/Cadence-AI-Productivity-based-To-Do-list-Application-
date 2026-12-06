@@ -24,6 +24,7 @@ export class SupabaseRepository implements IDataRepository {
   private client: SupabaseClient;
   private localFallback = new IndexedDBRepository();
   private userId: string | null = null;
+  hasRemotePreferences = false;
 
   constructor() {
     if (!supabase) {
@@ -32,27 +33,37 @@ export class SupabaseRepository implements IDataRepository {
     this.client = supabase;
   }
 
-  async init(knownUserId?: string): Promise<void> {
-    if (knownUserId) {
-      this.userId = knownUserId;
-      await this.localFallback.init();
-      return;
+  private async requireSessionUserId(hintUserId?: string): Promise<string> {
+    const { data, error } = await this.client.auth.getSession();
+    const sessionUserId = data.session?.user?.id ?? null;
+    if (error || !sessionUserId) {
+      this.userId = null;
+      throw new Error(error?.message || 'Active Supabase session required.');
     }
-    const [, userRes] = await Promise.all([
+    if (hintUserId && sessionUserId !== hintUserId) {
+      this.userId = sessionUserId;
+      return sessionUserId;
+    }
+    this.userId = sessionUserId;
+    return sessionUserId;
+  }
+
+  async init(knownUserId?: string): Promise<void> {
+    const [, sessionUid] = await Promise.all([
       this.localFallback.init(),
-      this.client.auth.getUser(),
+      this.requireSessionUserId(knownUserId).catch(() => null),
     ]);
-    this.userId = userRes.data.user?.id ?? null;
+    this.userId = sessionUid;
   }
 
   async getCurrentUser(): Promise<AuthUser | null> {
-    const { data } = await this.client.auth.getUser();
-    if (!data.user) {
+    const { data } = await this.client.auth.getSession();
+    if (!data.session?.user) {
       this.userId = null;
       return null;
     }
-    this.userId = data.user.id;
-    return { id: data.user.id, email: data.user.email ?? '' };
+    this.userId = data.session.user.id;
+    return { id: data.session.user.id, email: data.session.user.email ?? '' };
   }
 
   private requireUser(): string {
@@ -61,16 +72,7 @@ export class SupabaseRepository implements IDataRepository {
   }
 
   async loadSnapshot(knownUserId?: string): Promise<WorkspaceSnapshot> {
-    let resolvedUserId = knownUserId ?? this.userId;
-    if (!resolvedUserId) {
-      const user = await this.getCurrentUser();
-      if (!user) {
-        return this.localFallback.loadSnapshot();
-      }
-      resolvedUserId = user.id;
-    } else {
-      this.userId = resolvedUserId;
-    }
+    const resolvedUserId = await this.requireSessionUserId(knownUserId);
 
     const [
       tasksRes,
@@ -101,6 +103,23 @@ export class SupabaseRepository implements IDataRepository {
         .eq('user_id', resolvedUserId)
         .maybeSingle(),
     ]);
+
+    const firstError =
+      tasksRes.error ||
+      projectsRes.error ||
+      sectionsRes.error ||
+      labelsRes.error ||
+      filtersRes.error ||
+      blocksRes.error ||
+      habitsRes.error ||
+      goalsRes.error ||
+      sessionsRes.error ||
+      notifRes.error ||
+      prefsRes.error;
+
+    if (firstError) {
+      throw new Error(firstError.message || 'Failed to load workspace from Supabase');
+    }
 
     const empty = createEmptyWorkspace();
 
@@ -227,6 +246,7 @@ export class SupabaseRepository implements IDataRepository {
     }));
 
     const storedPrefs = prefsRes.data?.preferences as Partial<UserPreferences> | undefined;
+    this.hasRemotePreferences = Boolean(storedPrefs && typeof storedPrefs === 'object');
     const preferences: UserPreferences = mergePreferences(storedPrefs);
 
     return {
@@ -276,30 +296,30 @@ export class SupabaseRepository implements IDataRepository {
   }
 
   async saveTask(task: Task): Promise<void> {
-    if (!this.userId) return this.localFallback.saveTask(task);
-    const { error } = await this.client.from('tasks').upsert(this.mapTaskRow(task, this.userId));
+    const uid = await this.requireSessionUserId();
+    const { error } = await this.client.from('tasks').upsert(this.mapTaskRow(task, uid));
     if (error) throw new Error(error.message);
   }
 
   async saveTasksBatch(tasks: Task[]): Promise<void> {
-    if (!this.userId) return this.localFallback.saveTasksBatch(tasks);
     if (!tasks.length) return;
-    const rows = tasks.map((t) => this.mapTaskRow(t, this.userId!));
+    const uid = await this.requireSessionUserId();
+    const rows = tasks.map((t) => this.mapTaskRow(t, uid));
     const { error } = await this.client.from('tasks').upsert(rows);
     if (error) throw new Error(error.message);
   }
 
   async deleteTask(id: string): Promise<void> {
-    if (!this.userId) return this.localFallback.deleteTask(id);
+    await this.requireSessionUserId();
     const { error } = await this.client.from('tasks').delete().eq('id', id);
     if (error) throw new Error(error.message);
   }
 
   async saveProject(p: Project): Promise<void> {
-    if (!this.userId) return this.localFallback.saveProject(p);
+    const uid = await this.requireSessionUserId();
     const { error } = await this.client.from('projects').upsert({
       id: p.id,
-      user_id: this.userId,
+      user_id: uid,
       name: p.name,
       color: p.color,
       icon: p.icon,
@@ -314,58 +334,67 @@ export class SupabaseRepository implements IDataRepository {
   }
 
   async deleteProject(id: string): Promise<void> {
-    if (!this.userId) return this.localFallback.deleteProject(id);
-    await this.client.from('projects').delete().eq('id', id);
+    await this.requireSessionUserId();
+    const { error } = await this.client.from('projects').delete().eq('id', id);
+    if (error) throw new Error(error.message);
   }
 
   async saveSection(s: Section): Promise<void> {
-    if (!this.userId) return this.localFallback.saveSection(s);
-    await this.client.from('sections').upsert({
+    const uid = await this.requireSessionUserId();
+    const { error } = await this.client.from('sections').upsert({
       id: s.id,
-      user_id: this.userId,
+      user_id: uid,
       project_id: s.projectId,
       name: s.name,
       sort_order: s.order,
     });
+    if (error) throw new Error(error.message);
   }
 
   async deleteSection(id: string): Promise<void> {
-    if (!this.userId) return this.localFallback.deleteSection(id);
-    await this.client.from('sections').delete().eq('id', id);
+    await this.requireSessionUserId();
+    const { error } = await this.client.from('sections').delete().eq('id', id);
+    if (error) throw new Error(error.message);
   }
 
   async saveLabel(l: Label): Promise<void> {
-    if (!this.userId) return this.localFallback.saveLabel(l);
-    await this.client.from('labels').upsert({ id: l.id, user_id: this.userId, name: l.name, color: l.color });
+    const uid = await this.requireSessionUserId();
+    const { error } = await this.client
+      .from('labels')
+      .upsert({ id: l.id, user_id: uid, name: l.name, color: l.color });
+    if (error) throw new Error(error.message);
   }
 
   async deleteLabel(id: string): Promise<void> {
-    if (!this.userId) return this.localFallback.deleteLabel(id);
-    await this.client.from('labels').delete().eq('id', id);
+    await this.requireSessionUserId();
+    const { error } = await this.client.from('labels').delete().eq('id', id);
+    if (error) throw new Error(error.message);
   }
 
   async saveFilter(f: SavedFilter): Promise<void> {
-    if (!this.userId) return this.localFallback.saveFilter(f);
-    await this.client.from('saved_filters').upsert({
+    const uid = await this.requireSessionUserId();
+    const { error } = await this.client.from('saved_filters').upsert({
       id: f.id,
-      user_id: this.userId,
+      user_id: uid,
       name: f.name,
       color: f.color,
       icon: f.icon,
       rule: f.rule,
     });
+    if (error) throw new Error(error.message);
   }
 
   async deleteFilter(id: string): Promise<void> {
-    if (!this.userId) return this.localFallback.deleteFilter(id);
-    await this.client.from('saved_filters').delete().eq('id', id);
+    await this.requireSessionUserId();
+    const { error } = await this.client.from('saved_filters').delete().eq('id', id);
+    if (error) throw new Error(error.message);
   }
 
   async saveTimeBlock(b: TimeBlock): Promise<void> {
-    if (!this.userId) return this.localFallback.saveTimeBlock(b);
-    await this.client.from('time_blocks').upsert({
+    const uid = await this.requireSessionUserId();
+    const { error } = await this.client.from('time_blocks').upsert({
       id: b.id,
-      user_id: this.userId,
+      user_id: uid,
       task_id: b.taskId,
       title: b.title,
       date: b.date,
@@ -375,15 +404,16 @@ export class SupabaseRepository implements IDataRepository {
       completed: b.completed,
       created_at: b.createdAt,
     });
+    if (error) throw new Error(error.message);
   }
 
   async saveTimeBlocksBatch(blocks: TimeBlock[]): Promise<void> {
-    if (!this.userId) return this.localFallback.saveTimeBlocksBatch(blocks);
     if (!blocks.length) return;
-    await this.client.from('time_blocks').upsert(
+    const uid = await this.requireSessionUserId();
+    const { error } = await this.client.from('time_blocks').upsert(
       blocks.map((b) => ({
         id: b.id,
-        user_id: this.userId,
+        user_id: uid,
         task_id: b.taskId,
         title: b.title,
         date: b.date,
@@ -394,18 +424,20 @@ export class SupabaseRepository implements IDataRepository {
         created_at: b.createdAt,
       }))
     );
+    if (error) throw new Error(error.message);
   }
 
   async deleteTimeBlock(id: string): Promise<void> {
-    if (!this.userId) return this.localFallback.deleteTimeBlock(id);
-    await this.client.from('time_blocks').delete().eq('id', id);
+    await this.requireSessionUserId();
+    const { error } = await this.client.from('time_blocks').delete().eq('id', id);
+    if (error) throw new Error(error.message);
   }
 
   async saveHabit(h: Habit): Promise<void> {
-    if (!this.userId) return this.localFallback.saveHabit(h);
-    await this.client.from('habits').upsert({
+    const uid = await this.requireSessionUserId();
+    const { error } = await this.client.from('habits').upsert({
       id: h.id,
-      user_id: this.userId,
+      user_id: uid,
       name: h.name,
       description: h.description,
       frequency: h.frequency,
@@ -415,18 +447,20 @@ export class SupabaseRepository implements IDataRepository {
       completions: h.completions,
       created_at: h.createdAt,
     });
+    if (error) throw new Error(error.message);
   }
 
   async deleteHabit(id: string): Promise<void> {
-    if (!this.userId) return this.localFallback.deleteHabit(id);
-    await this.client.from('habits').delete().eq('id', id);
+    await this.requireSessionUserId();
+    const { error } = await this.client.from('habits').delete().eq('id', id);
+    if (error) throw new Error(error.message);
   }
 
   async saveGoal(g: Goal): Promise<void> {
-    if (!this.userId) return this.localFallback.saveGoal(g);
-    await this.client.from('goals').upsert({
+    const uid = await this.requireSessionUserId();
+    const { error } = await this.client.from('goals').upsert({
       id: g.id,
-      user_id: this.userId,
+      user_id: uid,
       title: g.title,
       description: g.description,
       target_date: g.targetDate,
@@ -438,31 +472,34 @@ export class SupabaseRepository implements IDataRepository {
       color: g.color,
       created_at: g.createdAt,
     });
+    if (error) throw new Error(error.message);
   }
 
   async deleteGoal(id: string): Promise<void> {
-    if (!this.userId) return this.localFallback.deleteGoal(id);
-    await this.client.from('goals').delete().eq('id', id);
+    await this.requireSessionUserId();
+    const { error } = await this.client.from('goals').delete().eq('id', id);
+    if (error) throw new Error(error.message);
   }
 
   async saveFocusSession(s: FocusSession): Promise<void> {
-    if (!this.userId) return this.localFallback.saveFocusSession(s);
-    await this.client.from('focus_sessions').upsert({
+    const uid = await this.requireSessionUserId();
+    const { error } = await this.client.from('focus_sessions').upsert({
       id: s.id,
-      user_id: this.userId,
+      user_id: uid,
       task_id: s.taskId,
       mode: s.mode,
       duration_minutes: s.durationMinutes,
       started_at: s.startedAt,
       completed_at: s.completedAt,
     });
+    if (error) throw new Error(error.message);
   }
 
   async saveNotification(n: AppNotification): Promise<void> {
-    if (!this.userId) return this.localFallback.saveNotification(n);
-    await this.client.from('notifications').upsert({
+    const uid = await this.requireSessionUserId();
+    const { error } = await this.client.from('notifications').upsert({
       id: n.id,
-      user_id: this.userId,
+      user_id: uid,
       title: n.title,
       message: n.message,
       type: n.type,
@@ -470,25 +507,32 @@ export class SupabaseRepository implements IDataRepository {
       read: n.read,
       created_at: n.createdAt,
     });
+    if (error) throw new Error(error.message);
   }
 
   async markAllNotificationsRead(): Promise<void> {
-    if (!this.userId) return this.localFallback.markAllNotificationsRead();
-    await this.client.from('notifications').update({ read: true }).eq('user_id', this.userId);
+    const uid = await this.requireSessionUserId();
+    const { error } = await this.client
+      .from('notifications')
+      .update({ read: true })
+      .eq('user_id', uid);
+    if (error) throw new Error(error.message);
   }
 
   async deleteNotification(id: string): Promise<void> {
-    if (!this.userId) return this.localFallback.deleteNotification(id);
-    await this.client.from('notifications').delete().eq('id', id);
+    await this.requireSessionUserId();
+    const { error } = await this.client.from('notifications').delete().eq('id', id);
+    if (error) throw new Error(error.message);
   }
 
   async savePreferences(prefs: UserPreferences): Promise<void> {
-    if (!this.userId) return this.localFallback.savePreferences(prefs);
-    await this.client.from('user_preferences').upsert({
-      user_id: this.userId,
+    const uid = await this.requireSessionUserId();
+    const { error } = await this.client.from('user_preferences').upsert({
+      user_id: uid,
       preferences: prefs,
       updated_at: new Date().toISOString(),
     });
+    if (error) throw new Error(error.message);
   }
 
   // Local attachment blobs remain in IndexedDB for privacy & zero storage fees

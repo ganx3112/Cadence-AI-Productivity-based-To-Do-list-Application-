@@ -11,6 +11,37 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Cadence — AI Productivity & To-Do Assistant</title>
+    <script>
+      (function () {
+        try {
+          var raw =
+            localStorage.getItem('cadence_theme_pref') ||
+            localStorage.getItem('cadence_theme_preferences');
+          if (!raw) return;
+          var prefs = JSON.parse(raw);
+          if (!prefs || typeof prefs !== 'object') return;
+          var root = document.documentElement;
+          var mode = prefs.themeMode;
+          var isDark =
+            mode === 'dark' ||
+            (mode === 'system' &&
+              window.matchMedia &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches);
+          if (mode === 'dark' || mode === 'light' || mode === 'system') {
+            root.classList.toggle('dark', Boolean(isDark));
+          }
+          if (prefs.colorTheme) root.setAttribute('data-color-theme', prefs.colorTheme);
+          if (prefs.density) root.setAttribute('data-density', prefs.density);
+          if (prefs.fontSize) root.setAttribute('data-font-size', prefs.fontSize);
+          if (prefs.reducedMotion) root.classList.add('reduced-motion');
+          if (prefs.colorTheme === 'custom' && prefs.customAccent) {
+            root.style.setProperty('--accent', prefs.customAccent);
+            root.style.setProperty('--accent-hover', prefs.customAccent);
+            root.style.setProperty('--accent-soft', prefs.customAccent + '22');
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

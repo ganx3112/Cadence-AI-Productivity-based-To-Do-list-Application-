@@ -17,8 +17,8 @@ import {
 } from '../hooks/useOutsideDismiss';
 import {
   clearWorkspaceCache,
+  getWorkspaceCacheKey,
   readWorkspaceCache,
-  WORKSPACE_CACHE_KEY,
   writeWorkspaceCache,
 } from '../services/workspaceCache';
 import { AppProvider, useAppStore } from '../store/useAppStore';
@@ -99,7 +99,7 @@ describe('Instant workspace cache and outside-tap / back-button dismissal', () =
       snapshot: snap,
     });
 
-    expect(localStorage.getItem(WORKSPACE_CACHE_KEY)).toBeTruthy();
+    expect(localStorage.getItem(getWorkspaceCacheKey(null))).toBeTruthy();
     expect(readWorkspaceCache(null)?.snapshot.tasks[0]?.title).toBe(
       'Cached instant inbox task'
     );

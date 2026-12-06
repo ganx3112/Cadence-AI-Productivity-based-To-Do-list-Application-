@@ -5,7 +5,6 @@ import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { createEmptyWorkspace, createSeedWorkspace, getDefaultPreferences, mergePreferences } from '../data/seedData';
 import { createActiveRepository } from '../repositories/RepositoryManager';
-import { IndexedDBRepository } from '../repositories/IndexedDBRepository';
 import { SupabaseRepository } from '../repositories/SupabaseRepository';
 import {
   clearWorkspaceCache,
@@ -13,12 +12,16 @@ import {
   writeWorkspaceCache,
 } from '../services/workspaceCache';
 import { loadAISettings, saveAISettings } from '../services/ai/AIService';
-import { applyAppIconVariant } from '../services/appIcon';
+import { applyAppIconVariant, getStoredAppIcon, hasStoredAppIconPreference } from '../services/appIcon';
 import {
+  extractThemePreferences,
+  hasStoredThemePreference,
   readStoredThemePreferences,
   THEME_STORAGE_KEY,
   ThemeProvider,
   useThemeOptional,
+  writeStoredThemePreferences,
+  type ThemePreferences,
 } from '../context/ThemeContext';
 import {
   createGoogleCalendarEvent,
@@ -229,18 +232,31 @@ function writeCachedProfile(profile: UserProfile, userId?: string): void {
 function createWorkspacePreservingTheme(): WorkspaceSnapshot {
   const fresh = createEmptyWorkspace();
   const savedTheme = readStoredThemePreferences();
-  fresh.preferences = { ...fresh.preferences, ...savedTheme };
+  const savedIcon = getStoredAppIcon();
+  fresh.preferences = {
+    ...fresh.preferences,
+    ...savedTheme,
+    appIcon: savedIcon,
+  };
   return fresh;
 }
 
-function clearAuthStoragePreservingTheme(): void {
+function clearAuthStoragePreservingTheme(userId?: string | null): void {
   saveGoogleCalendarToken(null);
-  clearWorkspaceCache();
+  clearWorkspaceCache(userId);
   try {
     const keysToRemove: string[] = [];
     for (let i = 0; i < localStorage.length; i += 1) {
       const key = localStorage.key(i);
-      if (!key || key === THEME_STORAGE_KEY) continue;
+      if (
+        !key ||
+        key === THEME_STORAGE_KEY ||
+        key === 'cadence_theme_preferences' ||
+        key === 'cadence_app_icon_pref' ||
+        key === 'cadence_app_icon'
+      ) {
+        continue;
+      }
       if (
         key === GOOGLE_PROVIDER_TOKEN_KEY ||
         key.startsWith(PROFILE_CACHE_PREFIX) ||
@@ -260,24 +276,6 @@ function clearAuthStoragePreservingTheme(): void {
   }
 }
 
-const BOOT_TIMEOUT_MS = 5000;
-
-function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = window.setTimeout(() => reject(new Error(label)), ms);
-    promise.then(
-      (val) => {
-        window.clearTimeout(timer);
-        resolve(val);
-      },
-      (err) => {
-        window.clearTimeout(timer);
-        reject(err);
-      }
-    );
-  });
-}
-
 function getInitialHydration(): {
   hasCache: boolean;
   snapshot: WorkspaceSnapshot;
@@ -285,6 +283,7 @@ function getInitialHydration(): {
 } {
   const cached = readWorkspaceCache();
   const savedTheme = readStoredThemePreferences();
+  const savedIcon = getStoredAppIcon();
   if (!cached) {
     return {
       hasCache: false,
@@ -306,6 +305,7 @@ function getInitialHydration(): {
       preferences: mergePreferences({
         ...cached.snapshot.preferences,
         ...savedTheme,
+        appIcon: savedIcon,
       }),
     },
     authUser:
@@ -415,7 +415,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setLoading(true);
       }
 
-      const performBoot = async () => {
+      try {
         let supaUser: {
           id: string;
           email?: string;
@@ -424,10 +424,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         let activeRepo: IDataRepository;
         let loaded: WorkspaceSnapshot;
         let dbProfile: Partial<UserProfile> | null = null;
+        let hasRemotePrefs = false;
 
         if (isSupabaseConfigured && supabase) {
-          let resolvedUser = knownUser ?? null;
-          const { data: sessionData } = await supabase.auth.getSession();
+          const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+          if (sessionErr) {
+            // Non-destructive: preserve existing state and user cache on transient session errors
+            return;
+          }
+
           if (sessionData.session?.provider_token) {
             saveGoogleCalendarToken(sessionData.session.provider_token);
             setGoogleCalendarToken(sessionData.session.provider_token);
@@ -436,15 +441,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setGoogleCalendarError(null);
           }
 
-          if (!resolvedUser) {
-            resolvedUser = sessionData.session?.user ?? null;
-          }
-          if (!resolvedUser) {
-            const { data } = await supabase.auth.getUser();
-            resolvedUser = data.user ?? null;
-          }
-
-          if (!resolvedUser) {
+          const resolvedUser = sessionData.session?.user ?? knownUser ?? null;
+          if (!resolvedUser?.id) {
             clearWorkspaceCache();
             hasHydratedCacheRef.current = false;
             setAuthUser(null);
@@ -452,26 +450,57 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setSnapshot(createWorkspacePreservingTheme());
             return;
           }
+
           supaUser = resolvedUser;
           setAuthUser({ id: resolvedUser.id, email: resolvedUser.email ?? '' });
 
+          // Immediately hydrate user-scoped cache before network requests if not yet hydrated
+          if (!hasHydratedCacheRef.current) {
+            const userCached = readWorkspaceCache(resolvedUser.id);
+            if (userCached) {
+              const localTheme = readStoredThemePreferences();
+              const localIcon = getStoredAppIcon();
+              hasHydratedCacheRef.current = true;
+              setSnapshot({
+                ...userCached.snapshot,
+                preferences: mergePreferences({
+                  ...userCached.snapshot.preferences,
+                  ...(hasStoredThemePreference() ? localTheme : {}),
+                  ...(hasStoredAppIconPreference() ? { appIcon: localIcon } : {}),
+                }),
+              });
+              setLoading(false);
+            }
+          }
+
           const supaRepo = new SupabaseRepository();
-          const [, loadedSnapshot, profileRes] = await Promise.all([
-            supaRepo.init(resolvedUser.id),
-            supaRepo.loadSnapshot(resolvedUser.id),
-            supabase
-              .from('user_profiles')
-              .select('name, avatar_url, avatar_color, gender, role, routine, onboarding_completed')
-              .eq('user_id', resolvedUser.id)
-              .maybeSingle()
-              .then(
-                (r) => r,
-                () => ({ data: null })
-              ),
-          ]);
+
+          let loadedSnapshot: WorkspaceSnapshot;
+          let profileRes: { data: unknown } = { data: null };
+          try {
+            const [, snap, prof] = await Promise.all([
+              supaRepo.init(resolvedUser.id),
+              supaRepo.loadSnapshot(resolvedUser.id),
+              supabase
+                .from('user_profiles')
+                .select('name, avatar_url, avatar_color, gender, role, routine, onboarding_completed')
+                .eq('user_id', resolvedUser.id)
+                .maybeSingle()
+                .then(
+                  (r) => r,
+                  () => ({ data: null })
+                ),
+            ]);
+            loadedSnapshot = snap;
+            profileRes = prof;
+          } catch (syncErr) {
+            setRepo(supaRepo);
+            throw syncErr;
+          }
 
           activeRepo = supaRepo;
           loaded = loadedSnapshot;
+          hasRemotePrefs = supaRepo.hasRemotePreferences;
 
           const row = profileRes?.data as Record<string, any> | null;
           if (row) {
@@ -491,9 +520,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           loaded = await activeRepo.loadSnapshot();
         }
 
+        const localHasTheme = hasStoredThemePreference();
+        const localTheme = readStoredThemePreferences();
+        const localHasIcon = hasStoredAppIconPreference();
+        const localIcon = getStoredAppIcon();
+
         if (supaUser) {
           const meta = supaUser.user_metadata ?? {};
           const metaProfile = (meta.cadence_profile ?? {}) as Partial<UserProfile>;
+          const metaTheme =
+            meta.cadence_theme && typeof meta.cadence_theme === 'object'
+              ? (meta.cadence_theme as Partial<ThemePreferences>)
+              : null;
           const cachedProfile = readCachedProfile(supaUser.id);
 
           const googleName =
@@ -536,27 +574,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ),
           };
 
+          // Preserve local theme unless unset locally; never let empty DB/defaults overwrite user's theme
+          const resolvedThemePatch: Partial<ThemePreferences> = localHasTheme
+            ? localTheme
+            : hasRemotePrefs
+            ? extractThemePreferences(loaded.preferences)
+            : metaTheme
+            ? extractThemePreferences(metaTheme)
+            : {};
+
+          if (!localHasTheme && (hasRemotePrefs || metaTheme)) {
+            writeStoredThemePreferences(extractThemePreferences(resolvedThemePatch));
+          }
+
           loaded.preferences = mergePreferences({
             ...loaded.preferences,
+            ...resolvedThemePatch,
+            ...(localHasIcon ? { appIcon: localIcon } : {}),
             onboardingCompleted:
               mergedProfile.onboardingCompleted || loaded.preferences.onboardingCompleted,
             profile: mergedProfile,
           });
         } else {
           const cachedLocal = readCachedProfile('local');
-          if (cachedLocal) {
-            loaded.preferences = mergePreferences({
-              ...loaded.preferences,
-              profile: {
-                ...loaded.preferences.profile,
-                ...cachedLocal,
-                routine: {
-                  ...loaded.preferences.profile.routine,
-                  ...(cachedLocal.routine ?? {}),
-                },
-              },
-            });
-          }
+          loaded.preferences = mergePreferences({
+            ...loaded.preferences,
+            ...(localHasTheme ? localTheme : {}),
+            ...(localHasIcon ? { appIcon: localIcon } : {}),
+            ...(cachedLocal
+              ? {
+                  profile: {
+                    ...loaded.preferences.profile,
+                    ...cachedLocal,
+                    routine: {
+                      ...loaded.preferences.profile.routine,
+                      ...(cachedLocal.routine ?? {}),
+                    },
+                  },
+                }
+              : {}),
+          });
         }
 
         hasHydratedCacheRef.current = true;
@@ -568,41 +625,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
         setRepo(activeRepo);
         setSnapshot(loaded);
-      };
-
-      try {
-        await withTimeout(
-          performBoot(),
-          BOOT_TIMEOUT_MS,
-          'Workspace startup sync timed out after 5s'
-        );
-      } catch {
-        // Never leave the skeleton hanging; keep cached UI or fallback to local storage
-        if (!hasHydratedCacheRef.current) {
-          try {
-            const fallbackRepo = new IndexedDBRepository();
-            await fallbackRepo.init();
-            const fallbackSnap = await fallbackRepo.loadSnapshot();
-            setRepo(fallbackRepo);
-            setSnapshot(fallbackSnap);
-          } catch {
-            // keep initial workspace snapshot if fallback also fails
-          }
+      } catch (err) {
+        // Non-destructive sync: NEVER wipe existing React state or user cache on Supabase/network failure
+        if (hasHydratedCacheRef.current) {
+          pushToast(
+            err instanceof Error
+              ? `Cloud sync unavailable (${err.message}); showing saved data`
+              : 'Cloud sync unavailable; showing saved data'
+          );
         }
       } finally {
         setLoading(false);
       }
     },
-    []
+    [pushToast]
   );
 
   useEffect(() => {
     void bootRepository();
   }, [bootRepository]);
 
-  // Keep cadence_cache_v1 fresh whenever active workspace snapshot changes
+  // Keep user-scoped cadence_cache_v2_${userId} fresh whenever active workspace snapshot updates
   useEffect(() => {
     if (!repo) return;
+    if (isSupabaseConfigured && !authUser?.id) return;
     writeWorkspaceCache({
       userId: authUser?.id ?? null,
       authEmail: authUser?.email ?? '',
@@ -809,7 +855,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // continue clearing local auth state even if signOut rejects
       }
     }
-    clearAuthStoragePreservingTheme();
+    clearAuthStoragePreservingTheme(authUser?.id);
     handledOAuthUrlsRef.current.clear();
     hasHydratedCacheRef.current = false;
     isAuthenticatingRef.current = false;
@@ -828,7 +874,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setHistoryVersion((v) => v + 1);
     setActiveNav({ kind: 'login' });
     pushToast('Signed out');
-  }, [pushToast, setActiveNav]);
+  }, [authUser?.id, pushToast, setActiveNav]);
 
   const deleteUserAccount = useCallback(async () => {
     try {
@@ -970,16 +1016,51 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     saveAISettings(next);
   }, []);
 
+  const outerSyncTheme = outerTheme?.syncThemeFromPreferences;
+
   const updatePreferences = useCallback(
     async (patch: Partial<UserPreferences>) => {
       const next = { ...snapshotRef.current.preferences, ...patch };
       setSnapshot((prev) => ({ ...prev, preferences: next }));
-      if (patch.appIcon) {
+
+      const hasThemeChange =
+        patch.themeMode !== undefined ||
+        patch.colorTheme !== undefined ||
+        patch.customAccent !== undefined ||
+        patch.backgroundStyle !== undefined ||
+        patch.density !== undefined ||
+        patch.fontSize !== undefined ||
+        patch.reducedMotion !== undefined;
+
+      if (hasThemeChange) {
+        const nextTheme = extractThemePreferences(next);
+        writeStoredThemePreferences(nextTheme);
+        outerSyncTheme?.(next);
+        if (supabase && authUser) {
+          void supabase.auth
+            .updateUser({ data: { cadence_theme: nextTheme } })
+            .catch(() => {});
+        }
+      }
+
+      // Only update native launcher icon alias when the user explicitly selects an icon in Settings
+      if (patch.appIcon !== undefined) {
         void applyAppIconVariant(patch.appIcon);
       }
-      if (repo) await repo.savePreferences(next);
+
+      if (repo) {
+        try {
+          await repo.savePreferences(next);
+        } catch (err) {
+          pushToast(
+            err instanceof Error
+              ? `Failed to save preferences: ${err.message}`
+              : 'Failed to save preferences'
+          );
+        }
+      }
     },
-    [repo]
+    [authUser, outerSyncTheme, pushToast, repo]
   );
 
   const saveUserProfile = useCallback(
@@ -1087,8 +1168,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => window.clearTimeout(timer);
   }, [googleCalendarToken, refreshGoogleCalendar, repo]);
 
+  const resolveActiveRepo = useCallback((): IDataRepository | null => {
+    if (repo) return repo;
+    if (isSupabaseConfigured) return new SupabaseRepository();
+    return null;
+  }, [repo]);
+
   const createTask = useCallback(
     async (partial: Partial<Task> & { title: string }): Promise<Task> => {
+      const targetRepo = resolveActiveRepo();
+      if (!targetRepo) {
+        pushToast('Workspace is not ready yet. Please try again.');
+        throw new Error('Workspace repository unavailable');
+      }
       recordHistory();
       const nowIso = new Date().toISOString();
       const defaultReminder = snapshotRef.current.preferences.defaultReminderMinutes ?? 15;
@@ -1120,7 +1212,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updatedAt: nowIso,
       };
       setSnapshot((prev) => ({ ...prev, tasks: [task, ...prev.tasks] }));
-      if (repo) await repo.saveTask(task);
+      try {
+        await targetRepo.saveTask(task);
+      } catch (err) {
+        setSnapshot((prev) => ({
+          ...prev,
+          tasks: prev.tasks.filter((t) => t.id !== task.id),
+        }));
+        const msg = err instanceof Error ? err.message : 'Database save failed';
+        pushToast(`Failed to save task: ${msg}`);
+        throw err;
+      }
       if (
         snapshotRef.current.preferences.googleCalendarSyncEnabled &&
         googleCalendarToken &&
@@ -1145,13 +1247,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       return task;
     },
-    [googleCalendarToken, recordHistory, refreshGoogleCalendar, repo]
+    [googleCalendarToken, pushToast, recordHistory, refreshGoogleCalendar, resolveActiveRepo]
   );
 
   const updateTask = useCallback(
     async (id: string, patch: Partial<Task>) => {
       const existing = snapshotRef.current.tasks.find((t) => t.id === id);
       if (!existing) return;
+      const targetRepo = resolveActiveRepo();
       recordHistory();
 
       let postponeDelta = 0;
@@ -1169,7 +1272,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...prev,
         tasks: prev.tasks.map((t) => (t.id === id ? updated : t)),
       }));
-      if (repo) await repo.saveTask(updated);
+      if (targetRepo) {
+        try {
+          await targetRepo.saveTask(updated);
+        } catch (err) {
+          setSnapshot((prev) => ({
+            ...prev,
+            tasks: prev.tasks.map((t) => (t.id === id ? existing : t)),
+          }));
+          const msg = err instanceof Error ? err.message : 'Database update failed';
+          pushToast(`Failed to save task changes: ${msg}`);
+          throw err;
+        }
+      }
       if (
         snapshotRef.current.preferences.googleCalendarSyncEnabled &&
         googleCalendarToken &&
@@ -1194,13 +1309,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
       }
     },
-    [googleCalendarToken, recordHistory, refreshGoogleCalendar, repo]
+    [googleCalendarToken, pushToast, recordHistory, refreshGoogleCalendar, resolveActiveRepo]
   );
 
   const toggleTaskDone = useCallback(
     async (id: string) => {
       const existing = snapshotRef.current.tasks.find((t) => t.id === id);
       if (!existing) return;
+      const targetRepo = resolveActiveRepo();
       recordHistory();
 
       const nowIso = new Date().toISOString();
@@ -1232,6 +1348,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
+      const prevTasks = snapshotRef.current.tasks;
       setSnapshot((prev) => ({
         ...prev,
         tasks: [
@@ -1240,10 +1357,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ],
       }));
 
-      if (repo) {
-        await repo.saveTask(updated);
-        for (const nt of nextTasksToAdd) {
-          await repo.saveTask(nt);
+      if (targetRepo) {
+        try {
+          await targetRepo.saveTask(updated);
+          for (const nt of nextTasksToAdd) {
+            await targetRepo.saveTask(nt);
+          }
+        } catch (err) {
+          setSnapshot((prev) => ({ ...prev, tasks: prevTasks }));
+          const msg = err instanceof Error ? err.message : 'Database save failed';
+          pushToast(`Failed to update task: ${msg}`);
+          return;
         }
       }
 
@@ -1256,24 +1380,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
       }
     },
-    [pushToast, recordHistory, repo]
+    [pushToast, recordHistory, resolveActiveRepo]
   );
 
   const deleteTask = useCallback(
     async (id: string) => {
       const existing = snapshotRef.current.tasks.find((t) => t.id === id);
       if (!existing) return;
+      const targetRepo = resolveActiveRepo();
       recordHistory();
+      const prevTasks = snapshotRef.current.tasks;
       setSnapshot((prev) => ({
         ...prev,
         tasks: prev.tasks.filter((t) => t.id !== id),
       }));
       if (selectedTaskId === id) setSelectedTaskId(null);
       setSelectedTaskIds((prev) => prev.filter((x) => x !== id));
-      if (repo) await repo.deleteTask(id);
+      if (targetRepo) {
+        try {
+          await targetRepo.deleteTask(id);
+        } catch (err) {
+          setSnapshot((prev) => ({ ...prev, tasks: prevTasks }));
+          const msg = err instanceof Error ? err.message : 'Database delete failed';
+          pushToast(`Failed to delete task: ${msg}`);
+          return;
+        }
+      }
       pushToast(`Deleted "${existing.title}"`, true);
     },
-    [pushToast, recordHistory, repo, selectedTaskId]
+    [pushToast, recordHistory, resolveActiveRepo, selectedTaskId]
   );
 
   const reorderTasks = useCallback(
@@ -1513,6 +1648,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const createHabit = useCallback(
     async (habit: Omit<Habit, 'id' | 'createdAt' | 'completions'>) => {
+      const targetRepo = resolveActiveRepo();
       const created: Habit = {
         id: createId(),
         ...habit,
@@ -1520,16 +1656,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         createdAt: new Date().toISOString(),
       };
       setSnapshot((prev) => ({ ...prev, habits: [...prev.habits, created] }));
-      if (repo) await repo.saveHabit(created);
+      if (targetRepo) {
+        try {
+          await targetRepo.saveHabit(created);
+        } catch (err) {
+          setSnapshot((prev) => ({
+            ...prev,
+            habits: prev.habits.filter((h) => h.id !== created.id),
+          }));
+          const msg = err instanceof Error ? err.message : 'Database save failed';
+          pushToast(`Failed to save habit: ${msg}`);
+          throw err;
+        }
+      }
       return created;
     },
-    [repo]
+    [pushToast, resolveActiveRepo]
   );
 
   const toggleHabitDate = useCallback(
     async (id: string, dateKey: string) => {
       const existing = snapshotRef.current.habits.find((h) => h.id === id);
       if (!existing) return;
+      const targetRepo = resolveActiveRepo();
       const nextCompletions = { ...existing.completions };
       if (nextCompletions[dateKey]) {
         delete nextCompletions[dateKey];
@@ -1541,17 +1690,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...prev,
         habits: prev.habits.map((h) => (h.id === id ? updated : h)),
       }));
-      if (repo) await repo.saveHabit(updated);
+      if (targetRepo) {
+        try {
+          await targetRepo.saveHabit(updated);
+        } catch (err) {
+          setSnapshot((prev) => ({
+            ...prev,
+            habits: prev.habits.map((h) => (h.id === id ? existing : h)),
+          }));
+          const msg = err instanceof Error ? err.message : 'Database save failed';
+          pushToast(`Failed to update habit: ${msg}`);
+        }
+      }
     },
-    [repo]
+    [pushToast, resolveActiveRepo]
   );
 
   const deleteHabit = useCallback(
     async (id: string) => {
+      const targetRepo = resolveActiveRepo();
+      const prevHabits = snapshotRef.current.habits;
       setSnapshot((prev) => ({ ...prev, habits: prev.habits.filter((h) => h.id !== id) }));
-      if (repo) await repo.deleteHabit(id);
+      if (targetRepo) {
+        try {
+          await targetRepo.deleteHabit(id);
+        } catch (err) {
+          setSnapshot((prev) => ({ ...prev, habits: prevHabits }));
+          const msg = err instanceof Error ? err.message : 'Database delete failed';
+          pushToast(`Failed to delete habit: ${msg}`);
+        }
+      }
     },
-    [repo]
+    [pushToast, resolveActiveRepo]
   );
 
   const createGoal = useCallback(
