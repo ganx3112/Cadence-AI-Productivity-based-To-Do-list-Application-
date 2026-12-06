@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
 import {
@@ -36,6 +36,7 @@ export const AuthPage: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [oauthBusy, setOauthBusy] = useState(false);
+  const oauthLockRef = useRef(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -56,6 +57,7 @@ export const AuthPage: React.FC = () => {
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
     const listenerPromise = Browser.addListener('browserFinished', () => {
+      oauthLockRef.current = false;
       setOauthBusy(false);
     });
     return () => {
@@ -174,6 +176,7 @@ export const AuthPage: React.FC = () => {
   };
 
   const handleGoogleSignIn = async () => {
+    if (oauthLockRef.current || isBusy) return;
     setErrorMsg(null);
     setSuccessMsg(null);
 
@@ -184,15 +187,18 @@ export const AuthPage: React.FC = () => {
       return;
     }
 
+    oauthLockRef.current = true;
     setOauthBusy(true);
     try {
-      const res = await startGoogleOAuthFlow();
+      const res = await startGoogleOAuthFlow(false);
       if (res.error) {
         setErrorMsg(res.error);
+        oauthLockRef.current = false;
         setOauthBusy(false);
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to start Google sign-in.');
+      oauthLockRef.current = false;
       setOauthBusy(false);
     }
   };

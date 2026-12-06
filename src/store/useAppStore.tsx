@@ -238,6 +238,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   snapshotRef.current = snapshot;
   const recoveryRef = useRef(passwordRecoveryMode);
   recoveryRef.current = passwordRecoveryMode;
+  const handledOAuthUrlsRef = useRef<Set<string>>(new Set());
 
   const pushToast = useCallback((message: string, canUndo = false) => {
     const id = createId();
@@ -457,6 +458,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const handleOAuthCallbackUrl = async (url: string) => {
       if (!url.startsWith('com.cadence.app://login-callback')) return;
+      if (handledOAuthUrlsRef.current.has(url)) return;
+      handledOAuthUrlsRef.current.add(url);
 
       try {
         await Browser.close().catch(() => {});
@@ -471,6 +474,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           hashParams.get('error');
 
         if (errorDesc) {
+          const { data: sessionData } = await client.auth.getSession();
+          if (sessionData.session) {
+            return;
+          }
           if (!cancelled) pushToast(`Google sign-in failed: ${errorDesc}`);
           return;
         }

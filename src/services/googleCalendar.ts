@@ -27,7 +27,9 @@ export function saveGoogleCalendarToken(token: string | null): void {
   }
 }
 
-export async function startGoogleOAuthFlow(): Promise<{ error?: string }> {
+export async function startGoogleOAuthFlow(
+  includeCalendarScope = true
+): Promise<{ error?: string }> {
   if (!supabase) {
     return {
       error:
@@ -35,14 +37,20 @@ export async function startGoogleOAuthFlow(): Promise<{ error?: string }> {
     };
   }
 
+  const scopeOptions = includeCalendarScope
+    ? {
+        scopes: GOOGLE_CALENDAR_SCOPE,
+        queryParams: { access_type: 'offline', prompt: 'consent' },
+      }
+    : {};
+
   if (Capacitor.isNativePlatform()) {
     const { data, error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
         redirectTo: 'com.cadence.app://login-callback',
         skipBrowserRedirect: true,
-        scopes: GOOGLE_CALENDAR_SCOPE,
-        queryParams: { access_type: 'offline', prompt: 'consent' },
+        ...scopeOptions,
       },
     });
     if (error) return { error: error.message };
@@ -57,8 +65,7 @@ export async function startGoogleOAuthFlow(): Promise<{ error?: string }> {
     provider: 'google',
     options: {
       redirectTo: window.location.origin,
-      scopes: GOOGLE_CALENDAR_SCOPE,
-      queryParams: { access_type: 'offline', prompt: 'consent' },
+      ...scopeOptions,
     },
   });
   if (error) return { error: error.message };
