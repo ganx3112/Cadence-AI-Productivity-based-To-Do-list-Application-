@@ -11,6 +11,7 @@ import {
   Lock,
   Mail,
 } from 'lucide-react';
+import { readStoredThemePreferences, useThemeOptional } from '../../context/ThemeContext';
 import { startGoogleOAuthFlow } from '../../services/googleCalendar';
 import { supabase } from '../../services/supabase';
 import { useAppStore } from '../../store/useAppStore';
@@ -23,11 +24,15 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const AuthPage: React.FC = () => {
   const {
     isCloudEnabled,
+    isAuthenticating,
     passwordRecoveryMode,
     clearPasswordRecovery,
     setActiveNav,
     pushToast,
   } = useAppStore();
+  const themeCtx = useThemeOptional();
+  const backgroundStyle =
+    themeCtx?.theme.backgroundStyle ?? readStoredThemePreferences().backgroundStyle;
 
   const [mode, setMode] = useState<AuthMode>(passwordRecoveryMode ? 'recovery' : 'signin');
   const [email, setEmail] = useState('');
@@ -40,7 +45,7 @@ export const AuthPage: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const isBusy = busy || oauthBusy;
+  const isBusy = busy || oauthBusy || isAuthenticating;
 
   const emailId = useId();
   const passwordId = useId();
@@ -222,7 +227,9 @@ export const AuthPage: React.FC = () => {
       : 'Choose a strong password of at least 6 characters.';
 
   return (
-    <div className="bg-pattern-mesh flex min-h-screen w-full flex-col items-center justify-center bg-[var(--bg-canvas)] px-4 py-8 text-[var(--text-primary)]">
+    <div
+      className={`bg-pattern-${backgroundStyle} flex min-h-screen w-full flex-col items-center justify-center px-4 py-8 text-[var(--text-primary)]`}
+    >
       <div className="w-full max-w-md space-y-6">
         {/* Brand Header */}
         <div className="flex flex-col items-center text-center">
@@ -280,9 +287,9 @@ export const AuthPage: React.FC = () => {
           {!isCloudEnabled && (
             <div
               role="status"
-              className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300 space-y-2"
+              className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs space-y-2"
             >
-              <p className="font-medium text-amber-600 dark:text-amber-300">
+              <p className="font-medium text-amber-700 dark:text-amber-300">
                 Supabase environment variables are not set. The app is running in local IndexedDB mode.
               </p>
               <button
@@ -411,7 +418,7 @@ export const AuthPage: React.FC = () => {
             <button
               type="submit"
               disabled={isBusy || !isCloudEnabled}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] py-2.5 text-sm font-semibold text-[var(--accent-contrast)] shadow-sm transition hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {busy && <Loader2 className="h-4 w-4 animate-spin" />}
               {mode === 'signin' && (busy ? 'Signing in...' : 'Sign In')}

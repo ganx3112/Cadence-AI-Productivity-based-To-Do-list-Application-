@@ -5,20 +5,55 @@ import { supabase } from './supabase';
 
 export const GOOGLE_CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.events';
 export const GOOGLE_PROVIDER_TOKEN_KEY = 'cadence_google_provider_token';
+const DEFAULT_PROVIDER_TOKEN_TTL_MS = 55 * 60 * 1000;
+
+interface StoredProviderToken {
+  token: string;
+  expiresAt: number;
+}
+
+export interface GoogleCalendarFetchResult {
+  events: GoogleCalendarEvent[];
+  unauthorized: boolean;
+  forbidden: boolean;
+  errorMessage?: string;
+}
 
 export function getStoredGoogleCalendarToken(): string | null {
   try {
-    const val = localStorage.getItem(GOOGLE_PROVIDER_TOKEN_KEY);
-    return val && val.trim() ? val.trim() : null;
+    const raw = localStorage.getItem(GOOGLE_PROVIDER_TOKEN_KEY);
+    if (!raw || !raw.trim()) return null;
+    try {
+      const parsed = JSON.parse(raw) as Partial<StoredProviderToken>;
+      if (parsed && typeof parsed.token === 'string' && parsed.token.trim()) {
+        if (typeof parsed.expiresAt === 'number' && Date.now() >= parsed.expiresAt) {
+          localStorage.removeItem(GOOGLE_PROVIDER_TOKEN_KEY);
+          return null;
+        }
+        return parsed.token.trim();
+      }
+    } catch {
+      // Backwards compatibility if a plain string token was stored directly
+      return raw.trim();
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
-export function saveGoogleCalendarToken(token: string | null): void {
+export function saveGoogleCalendarToken(token: string | null, expiresInSeconds?: number): void {
   try {
     if (token && token.trim()) {
-      localStorage.setItem(GOOGLE_PROVIDER_TOKEN_KEY, token.trim());
+      const ttlMs =
+        typeof expiresInSeconds === 'number' && expiresInSeconds > 60
+          ? (expiresInSeconds - 60) * 1000
+          : DEFAULT_PROVIDER_TOKEN_TTL_MS;
+      const payload: StoredProviderToken = {
+        token: token.trim(),
+        expiresAt: Date.now() + ttlMs,
+      };
+      localStorage.setItem(GOOGLE_PROVIDER_TOKEN_KEY, JSON.stringify(payload));
     } else {
       localStorage.removeItem(GOOGLE_PROVIDER_TOKEN_KEY);
     }
@@ -37,12 +72,14 @@ export async function startGoogleOAuthFlow(
     };
   }
 
-  const scopeOptions = includeCalendarScope
+  const scopeOptions: { scopes?: string; queryParams: Record<string, string> } = includeCalendarScope
     ? {
         scopes: GOOGLE_CALENDAR_SCOPE,
-        queryParams: { access_type: 'offline', prompt: 'consent' },
+        queryParams: { access_type: 'offline', prompt: 'consent select_account' },
       }
-    : {};
+    : {
+        queryParams: { prompt: 'select_account' },
+      };
 
   if (Capacitor.isNativePlatform()) {
     const { data, error } = await supabase.auth.signInWithOAuth({
@@ -76,7 +113,7 @@ export async function fetchGoogleCalendarEvents(
   token: string,
   timeMinIso: string,
   timeMaxIso: string
-): Promise<{ events: GoogleCalendarEvent[]; unauthorized: boolean }> {
+): Promise<GoogleCalendarFetchResult> {
   const url = new URL('https://www.googleapis.com/calendar/v3/calendars/primary/events');
   url.searchParams.set('timeMin', timeMinIso);
   url.searchParams.set('timeMax', timeMaxIso);
@@ -90,21 +127,35 @@ export async function fetchGoogleCalendarEvents(
     },
   });
 
-  if (res.status === 401 || res.status === 403) {
-    return { events: [], unauthorized: true };
+  if (res.status === 401) {
+    return {
+      events: [],
+      unauthorized: true,
+      forbidden: false,
+      errorMessage: 'Session expired. Please reconnect Google Calendar.',
+    };
+  }
+  if (res.status === 403) {
+    return {
+      events: [],
+      unauthorized: false,
+      forbidden: true,
+      errorMessage:
+        'Google Calendar API access denied (403). Enable the Google Calendar API in Google Cloud Console and reconnect with calendar permissions.',
+    };
   }
   if (!res.ok) {
     throw new Error(`Google Calendar HTTP ${res.status}`);
   }
 
   const data = (await res.json()) as { items?: GoogleCalendarEvent[] };
-  return { events: data.items ?? [], unauthorized: false };
+  return { events: data.items ?? [], unauthorized: false, forbidden: false };
 }
 
 export async function createGoogleCalendarEvent(
   token: string,
   task: Task
-): Promise<{ ok: boolean; unauthorized: boolean; error?: string }> {
+): Promise<{ ok: boolean; unauthorized: boolean; forbidden?: boolean; error?: string }> {
   if (!task.dueDate || !task.dueTime) {
     return { ok: false, unauthorized: false, error: 'Task needs dueDate and dueTime' };
   }
@@ -129,11 +180,25 @@ export async function createGoogleCalendarEvent(
     }),
   });
 
-  if (res.status === 401 || res.status === 403) {
-    return { ok: false, unauthorized: true, error: 'Google Calendar token expired' };
+  if (res.status === 401) {
+    return {
+      ok: false,
+      unauthorized: true,
+      forbidden: false,
+      error: 'Google Calendar session expired. Please reconnect.',
+    };
+  }
+  if (res.status === 403) {
+    return {
+      ok: false,
+      unauthorized: false,
+      forbidden: true,
+      error:
+        'Google Calendar API needs to be enabled in Google Cloud Console (HTTP 403).',
+    };
   }
   if (!res.ok) {
     return { ok: false, unauthorized: false, error: `Google Calendar HTTP ${res.status}` };
   }
-  return { ok: true, unauthorized: false };
+  return { ok: true, unauthorized: false, forbidden: false };
 }

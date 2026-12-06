@@ -36,6 +36,7 @@ import { InboxView } from './components/tasks/InboxView';
 import { ProjectView } from './components/tasks/ProjectView';
 import { TaskCreatorSheet } from './components/tasks/TaskCreatorSheet';
 import { TaskDetailDrawer } from './components/tasks/TaskDetailDrawer';
+import { ThemeProvider } from './context/ThemeContext';
 import { AppProvider, useAppStore } from './store/useAppStore';
 
 // Lazy-loaded heavy views (Calendar + Recharts Analytics)
@@ -56,6 +57,7 @@ const ViewFallback: React.FC = () => (
 const AppShell: React.FC = () => {
   const {
     loading,
+    isAuthenticating,
     snapshot,
     authUser,
     isCloudEnabled,
@@ -237,15 +239,20 @@ const AppShell: React.FC = () => {
     }
   };
 
-  if (loading && isCloudEnabled && !authUser) {
+  if ((loading || isAuthenticating) && isCloudEnabled && !authUser) {
     return (
-      <div className="flex min-h-screen w-full items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-muted)]">
+      <div
+        className={`flex min-h-screen w-full flex-col items-center justify-center gap-3 ${bgClass} text-[var(--text-muted)]`}
+      >
         <div className="h-8 w-8 animate-spin rounded-full border-2 border-[var(--accent)] border-t-transparent" />
+        {isAuthenticating && (
+          <p className="text-sm font-medium text-[var(--text-secondary)]">Signing you in...</p>
+        )}
       </div>
     );
   }
 
-  if (!loading && isCloudEnabled && !authUser) {
+  if (!loading && !isAuthenticating && isCloudEnabled && !authUser) {
     return (
       <>
         <AuthPage />
@@ -445,10 +452,12 @@ export function App() {
   }, []);
 
   return (
-    <AppProvider>
-      <AppShell />
-      <UpdateModal />
-    </AppProvider>
+    <ThemeProvider>
+      <AppProvider>
+        <AppShell />
+        <UpdateModal />
+      </AppProvider>
+    </ThemeProvider>
   );
 }
 

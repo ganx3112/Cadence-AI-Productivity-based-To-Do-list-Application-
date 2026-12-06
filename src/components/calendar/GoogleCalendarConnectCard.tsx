@@ -1,4 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { Browser } from '@capacitor/browser';
+import { Capacitor } from '@capacitor/core';
 import { CalendarCheck2, CalendarSync, Loader2, RefreshCw, Unlink } from 'lucide-react';
 import { startGoogleOAuthFlow } from '../../services/googleCalendar';
 import { useAppStore } from '../../store/useAppStore';
@@ -14,6 +16,8 @@ export const GoogleCalendarConnectCard: React.FC<GoogleCalendarConnectCardProps>
     snapshot,
     googleCalendarToken,
     googleCalendarUnauthorized,
+    googleCalendarForbidden,
+    googleCalendarError,
     googleEvents,
     updatePreferences,
     refreshGoogleCalendar,
@@ -24,12 +28,23 @@ export const GoogleCalendarConnectCard: React.FC<GoogleCalendarConnectCardProps>
   const [connecting, setConnecting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
-  const isConnected = Boolean(googleCalendarToken) && !googleCalendarUnauthorized;
+  const isConnected =
+    Boolean(googleCalendarToken) && !googleCalendarUnauthorized && !googleCalendarForbidden;
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    const listenerPromise = Browser.addListener('browserFinished', () => {
+      setConnecting(false);
+    });
+    return () => {
+      void listenerPromise.then((handle) => handle.remove());
+    };
+  }, []);
 
   const handleConnect = async () => {
     setConnecting(true);
     try {
-      const res = await startGoogleOAuthFlow();
+      const res = await startGoogleOAuthFlow(true);
       if (res.error) {
         pushToast(res.error);
         setConnecting(false);
@@ -92,15 +107,21 @@ export const GoogleCalendarConnectCard: React.FC<GoogleCalendarConnectCardProps>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="text-base font-bold text-[var(--text-primary)]">
-            {googleCalendarUnauthorized
+            {googleCalendarForbidden
+              ? 'Google Calendar API Needs Setup'
+              : googleCalendarUnauthorized
               ? 'Reconnect Google Calendar'
               : isConnected
               ? 'Google Calendar Connected'
               : 'Connect Google Calendar'}
           </h3>
           <p className="mt-1 text-sm text-[var(--text-muted)]">
-            {googleCalendarUnauthorized
-              ? 'Your Google Calendar session expired. Reconnect with one tap to resume syncing.'
+            {googleCalendarForbidden
+              ? googleCalendarError ||
+                'Google Calendar returned HTTP 403. Please enable the Google Calendar API in Google Cloud Console and grant calendar access.'
+              : googleCalendarUnauthorized
+              ? googleCalendarError ||
+                'Your Google Calendar session expired. Reconnect with one tap to resume syncing.'
               : 'Keep your schedule unified across Google Calendar and Cadence.'}
           </p>
         </div>

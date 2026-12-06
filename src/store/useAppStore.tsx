@@ -8,9 +8,16 @@ import { createActiveRepository } from '../repositories/RepositoryManager';
 import { loadAISettings, saveAISettings } from '../services/ai/AIService';
 import { applyAppIconVariant } from '../services/appIcon';
 import {
+  readStoredThemePreferences,
+  THEME_STORAGE_KEY,
+  ThemeProvider,
+  useThemeOptional,
+} from '../context/ThemeContext';
+import {
   createGoogleCalendarEvent,
   fetchGoogleCalendarEvents,
   getStoredGoogleCalendarToken,
+  GOOGLE_PROVIDER_TOKEN_KEY,
   saveGoogleCalendarToken,
 } from '../services/googleCalendar';
 import {
@@ -59,6 +66,7 @@ interface HistorySnapshot {
 
 interface AppContextValue {
   loading: boolean;
+  isAuthenticating: boolean;
   repo: IDataRepository | null;
   authUser: AuthUser | null;
   isCloudEnabled: boolean;
@@ -74,6 +82,8 @@ interface AppContextValue {
   googleCalendarToken: string | null;
   googleEvents: GoogleCalendarEvent[];
   googleCalendarUnauthorized: boolean;
+  googleCalendarForbidden: boolean;
+  googleCalendarError: string | null;
   canUndo: boolean;
   canRedo: boolean;
 
@@ -209,12 +219,60 @@ function writeCachedProfile(profile: UserProfile, userId?: string): void {
   }
 }
 
+function createWorkspacePreservingTheme(): WorkspaceSnapshot {
+  const fresh = createEmptyWorkspace();
+  const savedTheme = readStoredThemePreferences();
+  fresh.preferences = { ...fresh.preferences, ...savedTheme };
+  return fresh;
+}
+
+function clearAuthStoragePreservingTheme(): void {
+  saveGoogleCalendarToken(null);
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (!key || key === THEME_STORAGE_KEY) continue;
+      if (
+        key === GOOGLE_PROVIDER_TOKEN_KEY ||
+        key.startsWith(PROFILE_CACHE_PREFIX) ||
+        key.startsWith('sb-') ||
+        key.includes('supabase.auth') ||
+        key.includes('code-verifier') ||
+        key.includes('auth-token')
+      ) {
+        keysToRemove.push(key);
+      }
+    }
+    for (const key of keysToRemove) {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+const ThemeSyncBridge: React.FC<{
+  preferences: UserPreferences;
+  active: boolean;
+}> = ({ preferences, active }) => {
+  const themeCtx = useThemeOptional();
+  const syncTheme = themeCtx?.syncThemeFromPreferences;
+  useEffect(() => {
+    if (!active || !syncTheme) return;
+    syncTheme(preferences);
+  }, [active, preferences, syncTheme]);
+  return null;
+};
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const outerTheme = useThemeOptional();
   const [loading, setLoading] = useState(true);
+  const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [repo, setRepo] = useState<IDataRepository | null>(null);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(false);
-  const [snapshot, setSnapshot] = useState<WorkspaceSnapshot>(createEmptyWorkspace);
+  const [snapshot, setSnapshot] = useState<WorkspaceSnapshot>(createWorkspacePreservingTheme);
   const [aiSettings, setAISettings] = useState<AISettings>(loadAISettings);
   const [activeNav, setActiveNavState] = useState<ActiveNavView>(() => parseNavFromHash());
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -227,6 +285,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
   const [googleEvents, setGoogleEvents] = useState<GoogleCalendarEvent[]>([]);
   const [googleCalendarUnauthorized, setGoogleCalendarUnauthorized] = useState(false);
+  const [googleCalendarForbidden, setGoogleCalendarForbidden] = useState(false);
+  const [googleCalendarError, setGoogleCalendarError] = useState<string | null>(null);
 
   const undoStack = useRef<HistorySnapshot[]>([]);
   const redoStack = useRef<HistorySnapshot[]>([]);
@@ -238,6 +298,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   snapshotRef.current = snapshot;
   const recoveryRef = useRef(passwordRecoveryMode);
   recoveryRef.current = passwordRecoveryMode;
+  const isAuthenticatingRef = useRef(isAuthenticating);
+  isAuthenticatingRef.current = isAuthenticating;
   const handledOAuthUrlsRef = useRef<Set<string>>(new Set());
 
   const pushToast = useCallback((message: string, canUndo = false) => {
@@ -278,28 +340,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
-  const bootRepository = useCallback(async () => {
-    setLoading(true);
-    try {
-      let supaUser: {
-        id: string;
-        email?: string;
-        user_metadata?: Record<string, unknown>;
-      } | null = null;
+  const bootRepository = useCallback(
+    async (knownUser?: {
+      id: string;
+      email?: string;
+      user_metadata?: Record<string, unknown>;
+    }) => {
+      setLoading(true);
+      try {
+        let supaUser: {
+          id: string;
+          email?: string;
+          user_metadata?: Record<string, unknown>;
+        } | null = null;
 
-      if (isSupabaseConfigured && supabase) {
-        const { data } = await supabase.auth.getUser();
-        if (!data.user) {
+        if (isSupabaseConfigured && supabase) {
+          let resolvedUser = knownUser ?? null;
+          const { data: sessionData } = await supabase.auth.getSession();
+          if (sessionData.session?.provider_token) {
+            saveGoogleCalendarToken(sessionData.session.provider_token);
+            setGoogleCalendarToken(sessionData.session.provider_token);
+            setGoogleCalendarUnauthorized(false);
+            setGoogleCalendarForbidden(false);
+            setGoogleCalendarError(null);
+          }
+
+          if (!resolvedUser) {
+            const { data } = await supabase.auth.getUser();
+            resolvedUser = data.user ?? sessionData.session?.user ?? null;
+          }
+
+          if (!resolvedUser) {
+            setAuthUser(null);
+            setRepo(null);
+            setSnapshot(createWorkspacePreservingTheme());
+            return;
+          }
+          supaUser = resolvedUser;
+          setAuthUser({ id: resolvedUser.id, email: resolvedUser.email ?? '' });
+        } else {
           setAuthUser(null);
-          setRepo(null);
-          setSnapshot(createEmptyWorkspace());
-          return;
         }
-        supaUser = data.user;
-        setAuthUser({ id: data.user.id, email: data.user.email ?? '' });
-      } else {
-        setAuthUser(null);
-      }
 
       const activeRepo = await createActiveRepository();
       const loaded = await activeRepo.loadSnapshot();
@@ -415,13 +496,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       if (event === 'SIGNED_OUT' || !session?.user) {
+        if (event !== 'SIGNED_OUT' && isAuthenticatingRef.current) {
+          return;
+        }
         setAuthUser(null);
         setPasswordRecoveryMode(false);
         saveGoogleCalendarToken(null);
         setGoogleCalendarToken(null);
         setGoogleEvents([]);
+        setGoogleCalendarUnauthorized(false);
+        setGoogleCalendarForbidden(false);
+        setGoogleCalendarError(null);
         setRepo(null);
-        setSnapshot(createEmptyWorkspace());
+        setSnapshot(createWorkspacePreservingTheme());
         undoStack.current = [];
         redoStack.current = [];
         setHistoryVersion((v) => v + 1);
@@ -433,12 +520,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         saveGoogleCalendarToken(session.provider_token);
         setGoogleCalendarToken(session.provider_token);
         setGoogleCalendarUnauthorized(false);
+        setGoogleCalendarForbidden(false);
+        setGoogleCalendarError(null);
       }
 
       if (event === 'SIGNED_IN' || event === 'USER_UPDATED' || event === 'TOKEN_REFRESHED') {
         setAuthUser({ id: session.user.id, email: session.user.email ?? '' });
         if (event === 'SIGNED_IN') {
-          void bootRepository();
+          void bootRepository(session.user);
           if (!recoveryRef.current) {
             setActiveNav({ kind: snapshotRef.current.preferences.defaultHomeView || 'inbox' });
           }
@@ -484,9 +573,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         const code = queryParams.get('code');
         if (code) {
-          const { error } = await client.auth.exchangeCodeForSession(code);
-          if (error && !cancelled) {
-            pushToast(`Google sign-in failed: ${error.message}`);
+          isAuthenticatingRef.current = true;
+          setIsAuthenticating(true);
+          try {
+            const { data, error } = await client.auth.exchangeCodeForSession(code);
+            if (error) {
+              if (!cancelled) pushToast(`Google sign-in failed: ${error.message}`);
+              return;
+            }
+            if (data?.session?.provider_token) {
+              saveGoogleCalendarToken(data.session.provider_token);
+              setGoogleCalendarToken(data.session.provider_token);
+              setGoogleCalendarUnauthorized(false);
+              setGoogleCalendarForbidden(false);
+              setGoogleCalendarError(null);
+            }
+            if (data?.session?.user) {
+              setAuthUser({ id: data.session.user.id, email: data.session.user.email ?? '' });
+              await bootRepository(data.session.user);
+              if (!recoveryRef.current) {
+                setActiveNav({ kind: snapshotRef.current.preferences.defaultHomeView || 'inbox' });
+              }
+            }
+          } finally {
+            if (!cancelled) {
+              isAuthenticatingRef.current = false;
+              setIsAuthenticating(false);
+            }
           }
           return;
         }
@@ -494,16 +607,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const accessToken = hashParams.get('access_token');
         const refreshToken = hashParams.get('refresh_token');
         if (accessToken && refreshToken) {
-          const { error } = await client.auth.setSession({
-            access_token: accessToken,
-            refresh_token: refreshToken,
-          });
-          if (error && !cancelled) {
-            pushToast(`Google sign-in failed: ${error.message}`);
+          isAuthenticatingRef.current = true;
+          setIsAuthenticating(true);
+          try {
+            const { data, error } = await client.auth.setSession({
+              access_token: accessToken,
+              refresh_token: refreshToken,
+            });
+            if (error) {
+              if (!cancelled) pushToast(`Google sign-in failed: ${error.message}`);
+              return;
+            }
+            if (data?.session?.provider_token) {
+              saveGoogleCalendarToken(data.session.provider_token);
+              setGoogleCalendarToken(data.session.provider_token);
+              setGoogleCalendarUnauthorized(false);
+              setGoogleCalendarForbidden(false);
+              setGoogleCalendarError(null);
+            }
+            if (data?.session?.user) {
+              setAuthUser({ id: data.session.user.id, email: data.session.user.email ?? '' });
+              await bootRepository(data.session.user);
+              if (!recoveryRef.current) {
+                setActiveNav({ kind: snapshotRef.current.preferences.defaultHomeView || 'inbox' });
+              }
+            }
+          } finally {
+            if (!cancelled) {
+              isAuthenticatingRef.current = false;
+              setIsAuthenticating(false);
+            }
           }
         }
       } catch (err) {
         if (!cancelled) {
+          isAuthenticatingRef.current = false;
+          setIsAuthenticating(false);
           pushToast(err instanceof Error ? err.message : 'Google sign-in callback failed');
         }
       }
@@ -523,29 +662,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       cancelled = true;
       void listenerPromise.then((handle) => handle.remove());
     };
-  }, [pushToast]);
+  }, [bootRepository, pushToast, setActiveNav]);
 
   // Enforce #/login redirect for unauthenticated users when Supabase cloud auth is active
   useEffect(() => {
-    if (loading || !isSupabaseConfigured) return;
+    if (loading || isAuthenticating || !isSupabaseConfigured) return;
     if (!authUser && activeNav.kind !== 'login') {
       setActiveNav({ kind: 'login' });
     } else if (authUser && activeNav.kind === 'login' && !passwordRecoveryMode) {
       setActiveNav({ kind: snapshotRef.current.preferences.defaultHomeView || 'inbox' });
     }
-  }, [activeNav.kind, authUser, loading, passwordRecoveryMode, setActiveNav]);
+  }, [activeNav.kind, authUser, isAuthenticating, loading, passwordRecoveryMode, setActiveNav]);
 
   const signOut = useCallback(async () => {
     if (supabase) {
-      await supabase.auth.signOut();
+      try {
+        await supabase.auth.signOut({ scope: 'local' });
+      } catch {
+        // continue clearing local auth state even if signOut rejects
+      }
     }
+    clearAuthStoragePreservingTheme();
+    handledOAuthUrlsRef.current.clear();
+    isAuthenticatingRef.current = false;
+    setIsAuthenticating(false);
     setAuthUser(null);
     setPasswordRecoveryMode(false);
-    saveGoogleCalendarToken(null);
     setGoogleCalendarToken(null);
     setGoogleEvents([]);
+    setGoogleCalendarUnauthorized(false);
+    setGoogleCalendarForbidden(false);
+    setGoogleCalendarError(null);
     setRepo(null);
-    setSnapshot(createEmptyWorkspace());
+    setSnapshot(createWorkspacePreservingTheme());
     undoStack.current = [];
     redoStack.current = [];
     setHistoryVersion((v) => v + 1);
@@ -585,37 +734,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPasswordRecoveryMode(false);
   }, []);
 
-  // Apply theme, density, font size & accent CSS variables to documentElement
-  useEffect(() => {
-    const prefs = snapshot.preferences;
-    const root = document.documentElement;
-    const media = window.matchMedia?.('(prefers-color-scheme: dark)');
-
-    const applyMode = () => {
-      const isDark =
-        prefs.themeMode === 'dark' || (prefs.themeMode === 'system' && Boolean(media?.matches));
-      root.classList.toggle('dark', isDark);
-    };
-    applyMode();
-
-    root.setAttribute('data-color-theme', prefs.colorTheme);
-    root.setAttribute('data-density', prefs.density);
-    root.setAttribute('data-font-size', prefs.fontSize);
-    root.classList.toggle('reduced-motion', prefs.reducedMotion);
-
-    if (prefs.colorTheme === 'custom' && prefs.customAccent) {
-      root.style.setProperty('--accent', prefs.customAccent);
-      root.style.setProperty('--accent-hover', prefs.customAccent);
-      root.style.setProperty('--accent-soft', `${prefs.customAccent}22`);
-    } else {
-      root.style.removeProperty('--accent');
-      root.style.removeProperty('--accent-hover');
-      root.style.removeProperty('--accent-soft');
-    }
-
-    media?.addEventListener?.('change', applyMode);
-    return () => media?.removeEventListener?.('change', applyMode);
-  }, [snapshot.preferences]);
+  // Theme, density, font size & accent CSS variables are applied by ThemeProvider & ThemeSyncBridge
 
   // Native Android notification setup, auto-prompt, and tap-to-open handler
   useEffect(() => {
@@ -789,11 +908,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       try {
         const res = await fetchGoogleCalendarEvents(googleCalendarToken, start, end);
         if (res.unauthorized) {
+          saveGoogleCalendarToken(null);
+          setGoogleCalendarToken(null);
           setGoogleCalendarUnauthorized(true);
+          setGoogleCalendarForbidden(false);
+          setGoogleCalendarError(
+            res.errorMessage ?? 'Session expired. Please reconnect Google Calendar.'
+          );
+          setGoogleEvents([]);
+          return;
+        }
+        if (res.forbidden) {
+          setGoogleCalendarUnauthorized(false);
+          setGoogleCalendarForbidden(true);
+          setGoogleCalendarError(
+            res.errorMessage ??
+              'Google Calendar API access denied (HTTP 403). Enable Google Calendar API in Google Cloud Console and reconnect.'
+          );
           setGoogleEvents([]);
           return;
         }
         setGoogleCalendarUnauthorized(false);
+        setGoogleCalendarForbidden(false);
+        setGoogleCalendarError(null);
         setGoogleEvents(res.events);
       } catch {
         // leave existing events intact on transient network failure
@@ -807,6 +944,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setGoogleCalendarToken(null);
     setGoogleEvents([]);
     setGoogleCalendarUnauthorized(false);
+    setGoogleCalendarForbidden(false);
+    setGoogleCalendarError(null);
     void updatePreferences({ googleCalendarSyncEnabled: false });
     pushToast('Google Calendar disconnected');
   }, [pushToast, updatePreferences]);
@@ -852,8 +991,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         task.dueTime
       ) {
         void createGoogleCalendarEvent(googleCalendarToken, task).then((res) => {
-          if (res.unauthorized) setGoogleCalendarUnauthorized(true);
-          else if (res.ok) void refreshGoogleCalendar();
+          if (res.unauthorized) {
+            saveGoogleCalendarToken(null);
+            setGoogleCalendarToken(null);
+            setGoogleCalendarUnauthorized(true);
+            setGoogleCalendarForbidden(false);
+            setGoogleCalendarError(res.error ?? 'Session expired. Please reconnect.');
+          } else if (res.forbidden) {
+            setGoogleCalendarUnauthorized(false);
+            setGoogleCalendarForbidden(true);
+            setGoogleCalendarError(
+              res.error ?? 'Google Calendar API needs to be enabled in Google Cloud Console.'
+            );
+          } else if (res.ok) void refreshGoogleCalendar();
         });
       }
       return task;
@@ -891,8 +1041,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updated.dueTime
       ) {
         void createGoogleCalendarEvent(googleCalendarToken, updated).then((res) => {
-          if (res.unauthorized) setGoogleCalendarUnauthorized(true);
-          else if (res.ok) void refreshGoogleCalendar();
+          if (res.unauthorized) {
+            saveGoogleCalendarToken(null);
+            setGoogleCalendarToken(null);
+            setGoogleCalendarUnauthorized(true);
+            setGoogleCalendarForbidden(false);
+            setGoogleCalendarError(res.error ?? 'Session expired. Please reconnect.');
+          } else if (res.forbidden) {
+            setGoogleCalendarUnauthorized(false);
+            setGoogleCalendarForbidden(true);
+            setGoogleCalendarError(
+              res.error ?? 'Google Calendar API needs to be enabled in Google Cloud Console.'
+            );
+          } else if (res.ok) void refreshGoogleCalendar();
         });
       }
     },
@@ -1516,6 +1677,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const value = useMemo<AppContextValue>(
     () => ({
       loading,
+      isAuthenticating,
       repo,
       authUser,
       isCloudEnabled: isSupabaseConfigured,
@@ -1531,6 +1693,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       googleCalendarToken,
       googleEvents,
       googleCalendarUnauthorized,
+      googleCalendarForbidden,
+      googleCalendarError,
       canUndo: undoStack.current.length > 0 && historyVersion >= 0,
       canRedo: redoStack.current.length > 0 && historyVersion >= 0,
 
@@ -1605,6 +1769,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }),
     [
       loading,
+      isAuthenticating,
       repo,
       authUser,
       passwordRecoveryMode,
@@ -1619,6 +1784,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       googleCalendarToken,
       googleEvents,
       googleCalendarUnauthorized,
+      googleCalendarForbidden,
+      googleCalendarError,
       historyVersion,
       setActiveNav,
       toggleTaskSelection,
@@ -1675,7 +1842,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ]
   );
 
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+  const providerTree = (
+    <AppContext.Provider value={value}>
+      <ThemeSyncBridge preferences={snapshot.preferences} active={Boolean(repo)} />
+      {children}
+    </AppContext.Provider>
+  );
+
+  return outerTheme ? providerTree : <ThemeProvider>{providerTree}</ThemeProvider>;
 };
 
 export function useAppStore(): AppContextValue {
