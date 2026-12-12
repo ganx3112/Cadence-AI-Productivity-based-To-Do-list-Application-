@@ -6,6 +6,7 @@ import type {
   Goal,
   Habit,
   Label,
+  Note,
   Project,
   SavedFilter,
   Section,
@@ -25,6 +26,7 @@ export interface WorkspaceSnapshot {
   goals: Goal[];
   focusSessions: FocusSession[];
   notifications: AppNotification[];
+  notes?: Note[];
   preferences: UserPreferences;
 }
 
@@ -78,6 +80,9 @@ export interface IDataRepository {
   saveNotification(notification: AppNotification): Promise<void>;
   markAllNotificationsRead(): Promise<void>;
   deleteNotification(id: string): Promise<void>;
+
+  saveNote?(note: Note): Promise<void>;
+  deleteNote?(id: string): Promise<void>;
 
   savePreferences(prefs: UserPreferences): Promise<void>;
 

@@ -10,7 +10,10 @@ public class QuickActionsWidgetProvider extends AppWidgetProvider {
     @Override
     public void onUpdate(Context context, AppWidgetManager appWidgetManager, int[] appWidgetIds) {
         for (int appWidgetId : appWidgetIds) {
-            RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_quick_actions);
+            RemoteViews views = new RemoteViews(
+                context.getPackageName(),
+                R.layout.widget_quick_actions
+            );
             views.setOnClickPendingIntent(
                 R.id.btn_widget_today,
                 WidgetDeepLinkHelper.createDeepLinkPendingIntent(
@@ -37,11 +40,7 @@ public class QuickActionsWidgetProvider extends AppWidgetProvider {
             );
             views.setOnClickPendingIntent(
                 R.id.btn_widget_add,
-                WidgetDeepLinkHelper.createDeepLinkPendingIntent(
-                    context,
-                    "com.cadence.app://widget/add",
-                    1004
-                )
+                WidgetDeepLinkHelper.createQuickAddPendingIntent(context, 1004)
             );
             appWidgetManager.updateAppWidget(appWidgetId, views);
         }

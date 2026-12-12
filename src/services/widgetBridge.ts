@@ -9,11 +9,43 @@ export interface WidgetTaskPayload {
   dueDate: string;
   dueTime: string;
   priority: number;
+  projectId: string;
   projectName: string;
+  completed: boolean;
+}
+
+export interface WidgetNotePayload {
+  id: string;
+  title: string;
+  body: string;
+  color: string;
+  isPinned: boolean;
+  updatedAt: string;
+}
+
+export interface PendingWidgetAction {
+  type: 'toggle_task';
+  taskId: string;
+  completed: boolean;
+  timestamp: number;
+}
+
+export interface PendingWidgetAdd {
+  id: string;
+  kind: 'task' | 'note';
+  text: string;
+  target: 'today' | 'inbox';
+  timestamp: number;
+}
+
+export interface PendingWidgetQueues {
+  actions: PendingWidgetAction[];
+  adds: PendingWidgetAdd[];
 }
 
 export interface WidgetStatePayload {
   tasksJson: string;
+  notesJson: string;
   completedToday: number;
   totalToday: number;
   dailyGoal: number;
@@ -25,6 +57,7 @@ export interface WidgetStatePayload {
 
 interface CadenceWidgetBridgePlugin {
   updateWidgetState(options: WidgetStatePayload): Promise<{ updated: boolean }>;
+  consumePendingWidgetQueues(): Promise<{ actionsJson?: string; addsJson?: string }>;
 }
 
 const CadenceWidgetBridge = registerPlugin<CadenceWidgetBridgePlugin>('CadenceWidgetBridge');
@@ -115,17 +148,38 @@ export function serializeWidgetState(snapshot: WorkspaceSnapshot): WidgetStatePa
     dueDate: task.dueDate ?? '',
     dueTime: task.dueTime ?? '',
     priority: task.priority,
+    projectId: task.projectId,
     projectName:
       task.projectId === 'inbox'
         ? 'Inbox'
         : projectNameById.get(task.projectId) ?? 'Inbox',
+    completed: task.status === 'done',
   }));
 
   const dailyGoal = Math.max(1, snapshot.preferences.dailyTaskGoal || 5);
   const weeklyGoal = dailyGoal * 7;
 
+  const notes = Array.isArray(snapshot.notes) ? snapshot.notes : [];
+  const widgetNotes: WidgetNotePayload[] = [...notes]
+    .sort((a, b) => {
+      if (Boolean(a.isPinned) !== Boolean(b.isPinned)) {
+        return a.isPinned ? -1 : 1;
+      }
+      return (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt);
+    })
+    .slice(0, 15)
+    .map((n) => ({
+      id: n.id,
+      title: n.title || 'Untitled Note',
+      body: n.body || '',
+      color: n.color || 'slate',
+      isPinned: Boolean(n.isPinned),
+      updatedAt: n.updatedAt || n.createdAt,
+    }));
+
   return {
     tasksJson: JSON.stringify(widgetTasks),
+    notesJson: JSON.stringify(widgetNotes),
     completedToday,
     totalToday,
     dailyGoal,
@@ -146,5 +200,58 @@ export async function syncAndroidWidgets(snapshot: WorkspaceSnapshot): Promise<v
     await CadenceWidgetBridge.updateWidgetState(payload);
   } catch {
     // ignore widget bridge errors when plugin is unavailable
+  }
+}
+
+export function parsePendingWidgetQueues(
+  actionsJson?: string,
+  addsJson?: string
+): PendingWidgetQueues {
+  let actions: PendingWidgetAction[] = [];
+  let adds: PendingWidgetAdd[] = [];
+  try {
+    const parsedActions = actionsJson ? JSON.parse(actionsJson) : [];
+    if (Array.isArray(parsedActions)) {
+      actions = parsedActions.filter(
+        (item): item is PendingWidgetAction =>
+          Boolean(item) &&
+          typeof item.taskId === 'string' &&
+          typeof item.completed === 'boolean'
+      );
+    }
+  } catch {
+    actions = [];
+  }
+  try {
+    const parsedAdds = addsJson ? JSON.parse(addsJson) : [];
+    if (Array.isArray(parsedAdds)) {
+      adds = parsedAdds.filter(
+        (item): item is PendingWidgetAdd =>
+          Boolean(item) &&
+          typeof item.id === 'string' &&
+          (item.kind === 'task' || item.kind === 'note') &&
+          typeof item.text === 'string' &&
+          item.text.trim().length > 0
+      );
+    }
+  } catch {
+    adds = [];
+  }
+  return { actions, adds };
+}
+
+/**
+ * Atomically reads and clears any queued task completions or quick-adds created
+ * directly from Android home-screen widgets while the app was closed/backgrounded.
+ */
+export async function consumePendingWidgetQueues(): Promise<PendingWidgetQueues> {
+  if (!Capacitor.isNativePlatform()) {
+    return { actions: [], adds: [] };
+  }
+  try {
+    const result = await CadenceWidgetBridge.consumePendingWidgetQueues();
+    return parsePendingWidgetQueues(result?.actionsJson, result?.addsJson);
+  } catch {
+    return { actions: [], adds: [] };
   }
 }

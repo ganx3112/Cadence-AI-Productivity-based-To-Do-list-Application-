@@ -10,4 +10,13 @@
     <string name="widget_ai_label">Consilium</string>
     <string name="widget_add_label">Add Task</string>
     <string name="widget_empty_tasks">All caught up! Tap + to add a task.</string>
+    <string name="widget_empty_notes">No notes yet. Tap + to capture a quick note.</string>
+    <string name="widget_pick_one">Pick one</string>
+    <string name="widget_view_today">Today</string>
+    <string name="widget_view_inbox">Inbox</string>
+    <string name="widget_view_upcoming">Upcoming</string>
+    <string name="widget_view_notes">Notes</string>
+    <string name="widget_cancel">Cancel</string>
+    <string name="widget_quick_add_task_hint">e.g. Finish physics chapter at 7pm</string>
+    <string name="widget_quick_add_note_hint">Write a quick note...</string>
 </resources>

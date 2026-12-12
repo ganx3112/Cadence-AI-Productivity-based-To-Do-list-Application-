@@ -143,6 +143,7 @@ export function createEmptyWorkspace(): WorkspaceSnapshot {
     goals: [],
     focusSessions: [],
     notifications: [],
+    notes: [],
     preferences: getDefaultPreferences(),
   };
 }
@@ -547,6 +548,7 @@ export function createSeedWorkspace(onboardingCompleted = true): WorkspaceSnapsh
         createdAt: nowIso,
       },
     ],
+    notes: [],
     preferences: {
       ...getDefaultPreferences(),
       onboardingCompleted,

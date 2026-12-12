@@ -13,11 +13,7 @@ public class AddTaskWidgetProvider extends AppWidgetProvider {
             RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_add_task);
             views.setOnClickPendingIntent(
                 R.id.widget_add_task_root,
-                WidgetDeepLinkHelper.createDeepLinkPendingIntent(
-                    context,
-                    "com.cadence.app://widget/add",
-                    5001
-                )
+                WidgetDeepLinkHelper.createQuickAddPendingIntent(context, 5001)
             );
             appWidgetManager.updateAppWidget(appWidgetId, views);
         }

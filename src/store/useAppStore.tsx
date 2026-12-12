@@ -32,7 +32,13 @@ import {
   saveGoogleCalendarToken,
   upsertGoogleCalendarEventForTask,
 } from '../services/googleCalendar';
-import { syncAndroidWidgets } from '../services/widgetBridge';
+import { consumePendingWidgetQueues, syncAndroidWidgets, type PendingWidgetQueues } from '../services/widgetBridge';
+import {
+  deleteLocalNote,
+  readLocalNotes,
+  upsertLocalNote,
+  writeLocalNotes,
+} from '../services/notesStorage';
 import {
   ensureNativeNotificationChannel,
   getNativeNotificationPermissionState,
@@ -51,6 +57,7 @@ import type {
   GoogleCalendarEvent,
   Habit,
   Label,
+  Note,
   Priority,
   Project,
   SavedFilter,
@@ -87,9 +94,12 @@ interface AppContextValue {
   snapshot: WorkspaceSnapshot;
   aiSettings: AISettings;
   activeNav: ActiveNavView;
+  inboxViewMode: 'today' | 'inbox' | 'notes';
   selectedTaskId: string | null;
   selectedTaskIds: string[];
   taskCreatorOpen: boolean;
+  noteCreatorOpen: boolean;
+  selectedNoteId: string | null;
   searchQuery: string;
   toasts: ToastMessage[];
   notificationPromptOpen: boolean;
@@ -102,8 +112,11 @@ interface AppContextValue {
   canRedo: boolean;
 
   setActiveNav: (view: ActiveNavView) => void;
+  setInboxViewMode: (mode: 'today' | 'inbox' | 'notes') => void;
   setSelectedTaskId: (id: string | null) => void;
   setTaskCreatorOpen: (open: boolean) => void;
+  setNoteCreatorOpen: (open: boolean) => void;
+  setSelectedNoteId: (id: string | null) => void;
   setSearchQuery: (q: string) => void;
   setNotificationPromptOpen: (open: boolean) => void;
   toggleTaskSelection: (id: string) => void;
@@ -126,6 +139,11 @@ interface AppContextValue {
   reorderTasks: (updated: Task[]) => Promise<void>;
   bulkUpdateTasks: (ids: string[], patch: Partial<Task>) => Promise<void>;
   bulkDeleteTasks: (ids: string[]) => Promise<void>;
+
+  createNote: (partial: Partial<Note> & { title: string }) => Promise<Note>;
+  updateNote: (id: string, patch: Partial<Note>) => Promise<void>;
+  togglePinNote: (id: string) => Promise<void>;
+  deleteNote: (id: string) => Promise<void>;
 
   createProject: (partial: Partial<Project> & { name: string }) => Promise<Project>;
   updateProject: (id: string, patch: Partial<Project>) => Promise<void>;
@@ -347,9 +365,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const hasHydratedCacheRef = useRef(initialHydration.hasCache);
   const [aiSettings, setAISettings] = useState<AISettings>(loadAISettings);
   const [activeNav, setActiveNavState] = useState<ActiveNavView>(() => parseNavFromHash());
+  const [inboxViewMode, setInboxViewMode] = useState<'today' | 'inbox' | 'notes'>('inbox');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
   const [taskCreatorOpen, setTaskCreatorOpen] = useState(false);
+  const [noteCreatorOpen, setNoteCreatorOpen] = useState(false);
+  const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [notificationPromptOpen, setNotificationPromptOpen] = useState(false);
@@ -374,6 +395,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const isAuthenticatingRef = useRef(isAuthenticating);
   isAuthenticatingRef.current = isAuthenticating;
   const handledOAuthUrlsRef = useRef<Set<string>>(new Set());
+  const widgetQueueSyncingRef = useRef(false);
+  const processedWidgetAddIdsRef = useRef<Set<string>>(new Set());
+  const authUserRef = useRef(authUser);
+  authUserRef.current = authUser;
+  const repoRef = useRef(repo);
+  repoRef.current = repo;
 
   const pushToast = useCallback((message: string, canUndo = false) => {
     const id = createId();
@@ -627,6 +654,137 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
         }
 
+        const applyQueuesToLoadedSnapshot = async (
+          base: WorkspaceSnapshot,
+          userId: string | null,
+          targetRepo: IDataRepository
+        ): Promise<WorkspaceSnapshot> => {
+          const localNotes = readLocalNotes(userId);
+          const remoteNotes = Array.isArray(base.notes) ? base.notes : [];
+          const noteById = new Map<string, Note>();
+          for (const n of localNotes) noteById.set(n.id, n);
+          for (const n of remoteNotes) noteById.set(n.id, n);
+
+          let nextTasks = [...base.tasks];
+          let nextNotes = Array.from(noteById.values());
+          writeLocalNotes(nextNotes, userId);
+
+          if (!Capacitor.isNativePlatform()) {
+            return { ...base, tasks: nextTasks, notes: nextNotes };
+          }
+
+          const queues = await consumePendingWidgetQueues();
+          const tasksToPersist: Task[] = [];
+          const notesToPersist: Note[] = [];
+
+          for (const act of queues.actions) {
+            const idx = nextTasks.findIndex((t) => t.id === act.taskId);
+            if (idx === -1) continue;
+            const existing = nextTasks[idx];
+            const shouldBeDone = Boolean(act.completed);
+            if ((existing.status === 'done') === shouldBeDone) continue;
+            const tsIso = new Date(act.timestamp || Date.now()).toISOString();
+            const updated: Task = {
+              ...existing,
+              status: shouldBeDone ? 'done' : 'todo',
+              completedAt: shouldBeDone ? tsIso : null,
+              updatedAt: tsIso,
+            };
+            nextTasks[idx] = updated;
+            tasksToPersist.push(updated);
+          }
+
+          const existingTaskIds = new Set(nextTasks.map((t) => t.id));
+          const existingNoteIds = new Set(nextNotes.map((n) => n.id));
+          const defaultReminder = base.preferences.defaultReminderMinutes ?? 15;
+          const defaultPriority = (base.preferences.quickAdd.defaultPriority ?? 4) as Priority;
+
+          for (const add of queues.adds) {
+            if (processedWidgetAddIdsRef.current.has(add.id)) continue;
+            processedWidgetAddIdsRef.current.add(add.id);
+            const rawText = add.text.trim();
+            if (!rawText) continue;
+            const tsIso = new Date(add.timestamp || Date.now()).toISOString();
+
+            if (add.kind === 'task') {
+              if (existingTaskIds.has(add.id)) continue;
+              existingTaskIds.add(add.id);
+              const newTask: Task = {
+                id: add.id,
+                title: rawText,
+                description: '',
+                priority: defaultPriority,
+                status: 'todo',
+                projectId: 'inbox',
+                sectionId: null,
+                tags: [],
+                startDate: null,
+                dueDate: add.target === 'today' ? toLocalDateKey() : null,
+                dueTime: null,
+                deadline: null,
+                estimatedMinutes: 30,
+                energyLevel: 'medium',
+                recurrence: null,
+                subtasks: [],
+                attachments: [],
+                isPinned: false,
+                isFavorite: false,
+                order: nextTasks.length,
+                postponeCount: 0,
+                reminderMinutesBefore: defaultReminder,
+                completedAt: null,
+                createdAt: tsIso,
+                updatedAt: tsIso,
+              };
+              nextTasks = [newTask, ...nextTasks];
+              tasksToPersist.push(newTask);
+            } else if (add.kind === 'note') {
+              if (existingNoteIds.has(add.id)) continue;
+              existingNoteIds.add(add.id);
+              const lines = rawText.split(/\r?\n/);
+              const firstLine = (lines[0] ?? '').trim();
+              const restBody = lines.slice(1).join('\n').trim();
+              const newNote: Note = {
+                id: add.id,
+                title: firstLine.slice(0, 80) || 'Quick Note',
+                body: restBody || rawText,
+                color: 'slate',
+                tags: [],
+                isPinned: false,
+                createdAt: tsIso,
+                updatedAt: tsIso,
+              };
+              nextNotes = [newNote, ...nextNotes];
+              upsertLocalNote(newNote, userId);
+              notesToPersist.push(newNote);
+            }
+          }
+
+          for (const t of tasksToPersist) {
+            try {
+              await targetRepo.saveTask(t);
+            } catch {
+              // keep locally hydrated; next sync will retry if offline
+            }
+          }
+          for (const n of notesToPersist) {
+            try {
+              await targetRepo.saveNote?.(n);
+            } catch {
+              // keep in localStorage fallback
+            }
+          }
+
+          return { ...base, tasks: nextTasks, notes: nextNotes };
+        };
+
+        widgetQueueSyncingRef.current = true;
+        try {
+          loaded = await applyQueuesToLoadedSnapshot(loaded, supaUser?.id ?? null, activeRepo);
+        } finally {
+          widgetQueueSyncingRef.current = false;
+        }
+
         hasHydratedCacheRef.current = true;
         writeWorkspaceCache({
           userId: supaUser?.id ?? null,
@@ -666,7 +824,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       updatedAt: Date.now(),
       snapshot,
     });
-    void syncAndroidWidgets(snapshot);
+    if (!widgetQueueSyncingRef.current) {
+      void syncAndroidWidgets(snapshot);
+    }
   }, [authUser, repo, snapshot]);
 
   useEffect(() => {
@@ -860,18 +1020,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       try {
         const parsed = new URL(url);
         const route = parsed.pathname.replace(/^\/+/, '');
-        if (route === 'today' || route === 'inbox' || route === '') {
+        if (route === 'today') {
+          setInboxViewMode('today');
+          setActiveNav({ kind: 'inbox' });
+        } else if (route === 'inbox' || route === '') {
+          setInboxViewMode('inbox');
+          setActiveNav({ kind: 'inbox' });
+        } else if (route === 'notes') {
+          setInboxViewMode('notes');
           setActiveNav({ kind: 'inbox' });
         } else if (route === 'ai') {
           setActiveNav({ kind: 'ai' });
         } else if (route === 'add') {
           setActiveNav({ kind: 'inbox' });
           setTaskCreatorOpen(true);
+        } else if (route === 'add-note') {
+          setInboxViewMode('notes');
+          setActiveNav({ kind: 'inbox' });
+          setNoteCreatorOpen(true);
         } else if (route.startsWith('task/')) {
           const taskId = decodeURIComponent(route.slice(5));
           if (taskId) {
             setActiveNav({ kind: 'inbox' });
             setSelectedTaskId(taskId);
+          }
+        } else if (route.startsWith('note/')) {
+          const noteId = decodeURIComponent(route.slice(5));
+          if (noteId) {
+            setInboxViewMode('notes');
+            setActiveNav({ kind: 'inbox' });
+            setSelectedNoteId(noteId);
           }
         }
       } catch {
@@ -894,6 +1072,152 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       void listenerPromise.then((handle) => handle.remove());
     };
   }, [setActiveNav]);
+
+  // Sync pending widget completions & quick-adds whenever the Android app returns to foreground
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let cancelled = false;
+
+    const syncQueuesOnResume = async () => {
+      if (cancelled || widgetQueueSyncingRef.current) return;
+      const targetRepo = repoRef.current;
+      if (!targetRepo) return;
+
+      widgetQueueSyncingRef.current = true;
+      try {
+        const queues: PendingWidgetQueues = await consumePendingWidgetQueues();
+        if (cancelled) return;
+        if (queues.actions.length === 0 && queues.adds.length === 0) return;
+
+        const cur = snapshotRef.current;
+        const userId = authUserRef.current?.id ?? null;
+        let nextTasks = [...cur.tasks];
+        let nextNotes = [...(cur.notes ?? [])];
+        const tasksToPersist: Task[] = [];
+        const notesToPersist: Note[] = [];
+
+        for (const act of queues.actions) {
+          const idx = nextTasks.findIndex((t) => t.id === act.taskId);
+          if (idx === -1) continue;
+          const existing = nextTasks[idx];
+          const shouldBeDone = Boolean(act.completed);
+          if ((existing.status === 'done') === shouldBeDone) continue;
+          const tsIso = new Date(act.timestamp || Date.now()).toISOString();
+          const updated: Task = {
+            ...existing,
+            status: shouldBeDone ? 'done' : 'todo',
+            completedAt: shouldBeDone ? tsIso : null,
+            updatedAt: tsIso,
+          };
+          nextTasks[idx] = updated;
+          tasksToPersist.push(updated);
+        }
+
+        const existingTaskIds = new Set(nextTasks.map((t) => t.id));
+        const existingNoteIds = new Set(nextNotes.map((n) => n.id));
+        const defaultReminder = cur.preferences.defaultReminderMinutes ?? 15;
+        const defaultPriority = (cur.preferences.quickAdd.defaultPriority ?? 4) as Priority;
+
+        for (const add of queues.adds) {
+          if (processedWidgetAddIdsRef.current.has(add.id)) continue;
+          processedWidgetAddIdsRef.current.add(add.id);
+          const rawText = add.text.trim();
+          if (!rawText) continue;
+          const tsIso = new Date(add.timestamp || Date.now()).toISOString();
+
+          if (add.kind === 'task') {
+            if (existingTaskIds.has(add.id)) continue;
+            existingTaskIds.add(add.id);
+            const newTask: Task = {
+              id: add.id,
+              title: rawText,
+              description: '',
+              priority: defaultPriority,
+              status: 'todo',
+              projectId: 'inbox',
+              sectionId: null,
+              tags: [],
+              startDate: null,
+              dueDate: add.target === 'today' ? toLocalDateKey() : null,
+              dueTime: null,
+              deadline: null,
+              estimatedMinutes: 30,
+              energyLevel: 'medium',
+              recurrence: null,
+              subtasks: [],
+              attachments: [],
+              isPinned: false,
+              isFavorite: false,
+              order: nextTasks.length,
+              postponeCount: 0,
+              reminderMinutesBefore: defaultReminder,
+              completedAt: null,
+              createdAt: tsIso,
+              updatedAt: tsIso,
+            };
+            nextTasks = [newTask, ...nextTasks];
+            tasksToPersist.push(newTask);
+          } else if (add.kind === 'note') {
+            if (existingNoteIds.has(add.id)) continue;
+            existingNoteIds.add(add.id);
+            const lines = rawText.split(/\r?\n/);
+            const firstLine = (lines[0] ?? '').trim();
+            const restBody = lines.slice(1).join('\n').trim();
+            const newNote: Note = {
+              id: add.id,
+              title: firstLine.slice(0, 80) || 'Quick Note',
+              body: restBody || rawText,
+              color: 'slate',
+              tags: [],
+              isPinned: false,
+              createdAt: tsIso,
+              updatedAt: tsIso,
+            };
+            nextNotes = [newNote, ...nextNotes];
+            upsertLocalNote(newNote, userId);
+            notesToPersist.push(newNote);
+          }
+        }
+
+        if (tasksToPersist.length > 0 || notesToPersist.length > 0) {
+          const nextSnapshot: WorkspaceSnapshot = {
+            ...cur,
+            tasks: nextTasks,
+            notes: nextNotes,
+          };
+          setSnapshot(nextSnapshot);
+          for (const t of tasksToPersist) {
+            try {
+              await targetRepo.saveTask(t);
+            } catch {
+              // ignore; kept locally
+            }
+          }
+          for (const n of notesToPersist) {
+            try {
+              await targetRepo.saveNote?.(n);
+            } catch {
+              // ignore; kept locally
+            }
+          }
+          void syncAndroidWidgets(nextSnapshot);
+        }
+      } finally {
+        widgetQueueSyncingRef.current = false;
+      }
+    };
+
+    const resumeHandle = CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+      if (isActive) {
+        void syncQueuesOnResume();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      void resumeHandle.then((handle) => handle.remove());
+    };
+  }, []);
 
   // Enforce #/login redirect for unauthenticated users when Supabase cloud auth is active
   useEffect(() => {
@@ -1561,6 +1885,92 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [pushToast, recordHistory, repo]
   );
 
+  const createNote = useCallback(
+    async (partial: Partial<Note> & { title: string }): Promise<Note> => {
+      const targetRepo = resolveActiveRepo();
+      const nowIso = new Date().toISOString();
+      const note: Note = {
+        id: partial.id ?? createId(),
+        title: partial.title.trim() || 'Untitled Note',
+        body: partial.body ?? '',
+        color: partial.color ?? 'slate',
+        tags: partial.tags ?? [],
+        isPinned: Boolean(partial.isPinned),
+        createdAt: partial.createdAt ?? nowIso,
+        updatedAt: nowIso,
+      };
+      upsertLocalNote(note, authUser?.id ?? null);
+      setSnapshot((prev) => ({ ...prev, notes: [note, ...(prev.notes ?? [])] }));
+      if (targetRepo?.saveNote) {
+        try {
+          await targetRepo.saveNote(note);
+        } catch {
+          // Graceful fallback: localStorage keeps the note safely
+        }
+      }
+      return note;
+    },
+    [authUser?.id, resolveActiveRepo]
+  );
+
+  const updateNote = useCallback(
+    async (id: string, patch: Partial<Note>): Promise<void> => {
+      const targetRepo = resolveActiveRepo();
+      const existing = (snapshotRef.current.notes ?? []).find((n) => n.id === id);
+      if (!existing) return;
+      const updated: Note = {
+        ...existing,
+        ...patch,
+        updatedAt: new Date().toISOString(),
+      };
+      upsertLocalNote(updated, authUser?.id ?? null);
+      setSnapshot((prev) => ({
+        ...prev,
+        notes: (prev.notes ?? []).map((n) => (n.id === id ? updated : n)),
+      }));
+      if (targetRepo?.saveNote) {
+        try {
+          await targetRepo.saveNote(updated);
+        } catch {
+          // Graceful fallback: localStorage keeps the note safely
+        }
+      }
+    },
+    [authUser?.id, resolveActiveRepo]
+  );
+
+  const togglePinNote = useCallback(
+    async (id: string): Promise<void> => {
+      const existing = (snapshotRef.current.notes ?? []).find((n) => n.id === id);
+      if (!existing) return;
+      await updateNote(id, { isPinned: !existing.isPinned });
+    },
+    [updateNote]
+  );
+
+  const deleteNote = useCallback(
+    async (id: string): Promise<void> => {
+      const targetRepo = resolveActiveRepo();
+      deleteLocalNote(id, authUser?.id ?? null);
+      setSnapshot((prev) => ({
+        ...prev,
+        notes: (prev.notes ?? []).filter((n) => n.id !== id),
+      }));
+      if (selectedNoteId === id) {
+        setSelectedNoteId(null);
+      }
+      if (targetRepo?.deleteNote) {
+        try {
+          await targetRepo.deleteNote(id);
+        } catch {
+          // Graceful fallback
+        }
+      }
+      pushToast('Note deleted');
+    },
+    [authUser?.id, pushToast, resolveActiveRepo, selectedNoteId]
+  );
+
   const createProject = useCallback(
     async (partial: Partial<Project> & { name: string }) => {
       const proj: Project = {
@@ -2077,9 +2487,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       snapshot,
       aiSettings,
       activeNav,
+      inboxViewMode,
       selectedTaskId,
       selectedTaskIds,
       taskCreatorOpen,
+      noteCreatorOpen,
+      selectedNoteId,
       searchQuery,
       toasts,
       notificationPromptOpen,
@@ -2092,8 +2505,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       canRedo: redoStack.current.length > 0 && historyVersion >= 0,
 
       setActiveNav,
+      setInboxViewMode,
       setSelectedTaskId,
       setTaskCreatorOpen,
+      setNoteCreatorOpen,
+      setSelectedNoteId,
       setSearchQuery,
       setNotificationPromptOpen,
       toggleTaskSelection,
@@ -2116,6 +2532,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       reorderTasks,
       bulkUpdateTasks,
       bulkDeleteTasks,
+
+      createNote,
+      updateNote,
+      togglePinNote,
+      deleteNote,
 
       createProject,
       updateProject,
@@ -2170,9 +2591,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       snapshot,
       aiSettings,
       activeNav,
+      inboxViewMode,
       selectedTaskId,
       selectedTaskIds,
       taskCreatorOpen,
+      noteCreatorOpen,
+      selectedNoteId,
       searchQuery,
       toasts,
       notificationPromptOpen,
@@ -2201,6 +2625,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       reorderTasks,
       bulkUpdateTasks,
       bulkDeleteTasks,
+      createNote,
+      updateNote,
+      togglePinNote,
+      deleteNote,
       createProject,
       updateProject,
       deleteProject,

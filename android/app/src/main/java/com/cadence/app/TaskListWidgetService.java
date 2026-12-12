@@ -3,7 +3,9 @@ package com.cadence.app;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Paint;
 import android.net.Uri;
+import android.view.View;
 import android.widget.RemoteViews;
 import android.widget.RemoteViewsService;
 import java.util.ArrayList;
@@ -15,75 +17,82 @@ public class TaskListWidgetService extends RemoteViewsService {
 
     @Override
     public RemoteViewsFactory onGetViewFactory(Intent intent) {
-        return new TaskRemoteViewsFactory(this.getApplicationContext());
+        return new TaskListRemoteViewsFactory(getApplicationContext());
     }
 
-    private static final class WidgetTaskItem {
-        final String id;
-        final String title;
-        final String meta;
-
-        WidgetTaskItem(String id, String title, String meta) {
-            this.id = id;
-            this.title = title;
-            this.meta = meta;
-        }
-    }
-
-    private static final class TaskRemoteViewsFactory implements RemoteViewsFactory {
+    private static final class TaskListRemoteViewsFactory implements RemoteViewsFactory {
 
         private final Context context;
-        private final List<WidgetTaskItem> items = new ArrayList<>();
+        private final List<JSONObject> items = new ArrayList<>();
+        private boolean isNotesMode = false;
 
-        TaskRemoteViewsFactory(Context context) {
+        TaskListRemoteViewsFactory(Context context) {
             this.context = context;
         }
 
         @Override
         public void onCreate() {
-            loadTasks();
+            loadItems();
         }
 
         @Override
         public void onDataSetChanged() {
-            loadTasks();
+            loadItems();
         }
 
-        private void loadTasks() {
+        private void loadItems() {
             items.clear();
             SharedPreferences prefs = context.getSharedPreferences(
                 WidgetDeepLinkHelper.PREFS_NAME,
                 Context.MODE_PRIVATE
             );
-            String raw = prefs.getString(WidgetDeepLinkHelper.KEY_TASKS_JSON, "[]");
+            String viewMode = WidgetDeepLinkHelper.getWidgetViewMode(context);
+            isNotesMode = WidgetDeepLinkHelper.VIEW_NOTES.equals(viewMode);
+
+            if (isNotesMode) {
+                String notesJson = prefs.getString(WidgetDeepLinkHelper.KEY_NOTES_JSON, "[]");
+                try {
+                    JSONArray array = new JSONArray(notesJson);
+                    for (int i = 0; i < array.length(); i++) {
+                        JSONObject obj = array.optJSONObject(i);
+                        if (obj != null) {
+                            items.add(obj);
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // Ignore malformed note JSON
+                }
+                return;
+            }
+
+            String tasksJson = prefs.getString(WidgetDeepLinkHelper.KEY_TASKS_JSON, "[]");
+            String todayKey = WidgetDeepLinkHelper.getTodayDateKey();
             try {
-                JSONArray arr = new JSONArray(raw);
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject obj = arr.optJSONObject(i);
+                JSONArray array = new JSONArray(tasksJson);
+                for (int i = 0; i < array.length(); i++) {
+                    JSONObject obj = array.optJSONObject(i);
                     if (obj == null) continue;
-                    String id = obj.optString("id", "");
-                    String title = obj.optString("title", "Untitled task");
                     String dueDate = obj.optString("dueDate", "");
-                    String dueTime = obj.optString("dueTime", "");
-                    int priority = obj.optInt("priority", 4);
-                    String projectName = obj.optString("projectName", "Inbox");
+                    String projectId = obj.optString("projectId", "inbox");
 
-                    StringBuilder metaBuilder = new StringBuilder();
-                    metaBuilder.append("P").append(priority);
-                    if (!projectName.isEmpty()) {
-                        metaBuilder.append(" · ").append(projectName);
+                    if (WidgetDeepLinkHelper.VIEW_TODAY.equals(viewMode)) {
+                        if (!dueDate.isEmpty() && dueDate.compareTo(todayKey) <= 0) {
+                            items.add(obj);
+                        }
+                    } else if (WidgetDeepLinkHelper.VIEW_INBOX.equals(viewMode)) {
+                        if (projectId.isEmpty() || "inbox".equals(projectId)) {
+                            items.add(obj);
+                        }
+                    } else if (WidgetDeepLinkHelper.VIEW_UPCOMING.equals(viewMode)) {
+                        if (!dueDate.isEmpty()) {
+                            items.add(obj);
+                        }
+                    } else {
+                        items.add(obj);
                     }
-                    if (!dueDate.isEmpty()) {
-                        metaBuilder.append(" · ").append(dueDate);
-                    }
-                    if (!dueTime.isEmpty()) {
-                        metaBuilder.append(" ").append(dueTime);
-                    }
-
-                    items.add(new WidgetTaskItem(id, title, metaBuilder.toString()));
                 }
             } catch (Exception ignored) {
-                // ignore malformed JSON
+                // Ignore malformed JSON
             }
         }
 
@@ -99,20 +108,113 @@ public class TaskListWidgetService extends RemoteViewsService {
 
         @Override
         public RemoteViews getViewAt(int position) {
+            RemoteViews views = new RemoteViews(
+                context.getPackageName(),
+                R.layout.widget_task_list_item
+            );
             if (position < 0 || position >= items.size()) {
-                return null;
+                return views;
             }
-            WidgetTaskItem item = items.get(position);
-            RemoteViews rv = new RemoteViews(context.getPackageName(), R.layout.widget_task_list_item);
-            rv.setTextViewText(R.id.widget_item_title, item.title);
-            rv.setTextViewText(R.id.widget_item_meta, item.meta);
 
-            if (!item.id.isEmpty()) {
-                Intent fillInIntent = new Intent();
-                fillInIntent.setData(Uri.parse("com.cadence.app://widget/task/" + Uri.encode(item.id)));
-                rv.setOnClickFillInIntent(R.id.widget_task_item_root, fillInIntent);
+            JSONObject item = items.get(position);
+            String id = item.optString("id", "");
+
+            if (isNotesMode) {
+                String title = item.optString("title", "Untitled Note");
+                String body = item.optString("body", "").replaceAll("\\s+", " ").trim();
+                boolean pinned = item.optBoolean("isPinned", false);
+
+                views.setTextViewText(R.id.widget_item_title, title);
+                views.setInt(
+                    R.id.widget_item_title,
+                    "setPaintFlags",
+                    Paint.ANTI_ALIAS_FLAG
+                );
+                views.setTextColor(R.id.widget_item_title, 0xFFF8FAFC);
+
+                if (body.isEmpty()) {
+                    views.setViewVisibility(R.id.widget_item_meta, View.GONE);
+                } else {
+                    views.setViewVisibility(R.id.widget_item_meta, View.VISIBLE);
+                    views.setTextViewText(R.id.widget_item_meta, body);
+                }
+
+                views.setImageViewResource(R.id.widget_item_icon, R.drawable.ic_widget_note);
+                views.setTextViewText(R.id.widget_item_priority, pinned ? "PIN" : "");
+
+                Intent openIntent = new Intent();
+                openIntent.putExtra(WidgetDeepLinkHelper.EXTRA_ITEM_ACTION, "open");
+                openIntent.putExtra(WidgetDeepLinkHelper.EXTRA_TASK_ID, id);
+                openIntent.putExtra(
+                    WidgetDeepLinkHelper.EXTRA_DEEP_LINK_URL,
+                    "com.cadence.app://widget/note/" + Uri.encode(id)
+                );
+                views.setOnClickFillInIntent(R.id.widget_item_checkbox_wrap, openIntent);
+                views.setOnClickFillInIntent(R.id.widget_item_body, openIntent);
+                return views;
             }
-            return rv;
+
+            String title = item.optString("title", "Untitled Task");
+            String dueDate = item.optString("dueDate", "");
+            String dueTime = item.optString("dueTime", "");
+            String projectName = item.optString("projectName", "Inbox");
+            int priority = item.optInt("priority", 4);
+            boolean completed = item.optBoolean("completed", false);
+
+            views.setTextViewText(R.id.widget_item_title, title);
+            if (completed) {
+                views.setInt(
+                    R.id.widget_item_title,
+                    "setPaintFlags",
+                    Paint.ANTI_ALIAS_FLAG | Paint.STRIKE_THRU_TEXT_FLAG
+                );
+                views.setTextColor(R.id.widget_item_title, 0xFF64748B);
+                views.setImageViewResource(
+                    R.id.widget_item_icon,
+                    R.drawable.ic_widget_circle_checked
+                );
+            } else {
+                views.setInt(
+                    R.id.widget_item_title,
+                    "setPaintFlags",
+                    Paint.ANTI_ALIAS_FLAG
+                );
+                views.setTextColor(R.id.widget_item_title, 0xFFF8FAFC);
+                views.setImageViewResource(
+                    R.id.widget_item_icon,
+                    R.drawable.ic_widget_circle_unchecked
+                );
+            }
+
+            StringBuilder meta = new StringBuilder(projectName);
+            if (!dueDate.isEmpty()) {
+                meta.append(" · ").append(dueDate);
+                if (!dueTime.isEmpty()) {
+                    meta.append(" ").append(dueTime);
+                }
+            }
+            views.setViewVisibility(R.id.widget_item_meta, View.VISIBLE);
+            views.setTextViewText(R.id.widget_item_meta, meta.toString());
+            views.setTextViewText(
+                R.id.widget_item_priority,
+                priority < 4 ? "P" + priority : ""
+            );
+
+            Intent toggleIntent = new Intent();
+            toggleIntent.putExtra(WidgetDeepLinkHelper.EXTRA_ITEM_ACTION, "toggle");
+            toggleIntent.putExtra(WidgetDeepLinkHelper.EXTRA_TASK_ID, id);
+            views.setOnClickFillInIntent(R.id.widget_item_checkbox_wrap, toggleIntent);
+
+            Intent openIntent = new Intent();
+            openIntent.putExtra(WidgetDeepLinkHelper.EXTRA_ITEM_ACTION, "open");
+            openIntent.putExtra(WidgetDeepLinkHelper.EXTRA_TASK_ID, id);
+            openIntent.putExtra(
+                WidgetDeepLinkHelper.EXTRA_DEEP_LINK_URL,
+                "com.cadence.app://widget/task/" + Uri.encode(id)
+            );
+            views.setOnClickFillInIntent(R.id.widget_item_body, openIntent);
+
+            return views;
         }
 
         @Override

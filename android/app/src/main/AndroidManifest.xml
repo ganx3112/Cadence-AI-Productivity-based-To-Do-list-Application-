@@ -83,6 +83,23 @@
             </intent-filter>
         </activity-alias>
 
+        <activity
+            android:name=".QuickAddWidgetActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Cadence.FloatingSheet"
+            android:windowSoftInputMode="stateVisible|adjustResize" />
+
+        <activity
+            android:name=".WidgetViewPickerActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Cadence.FloatingSheet" />
+
         <service
             android:name=".TaskListWidgetService"
             android:permission="android.permission.BIND_REMOTEVIEWS"
@@ -118,6 +135,7 @@
             android:label="@string/widget_task_list_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.cadence.app.ACTION_TOGGLE_WIDGET_TASK" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

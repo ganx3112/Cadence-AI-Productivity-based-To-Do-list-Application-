@@ -103,13 +103,24 @@ describe('User-scoped cache, theme & icon persistence, and non-destructive sync'
   it('throws on Supabase loadSnapshot error instead of returning empty tasks array', async () => {
     vi.resetModules();
     const mockFrom = vi.fn(() => {
+      let hasOrdered = false;
       const chain: Record<string, unknown> = {
         select: () => chain,
-        order: () => Promise.resolve({ data: null, error: { message: 'Network timeout' } }),
+        order: () => {
+          hasOrdered = true;
+          return chain;
+        },
         eq: () => chain,
         maybeSingle: () => Promise.resolve({ data: null, error: null }),
-        then: (resolve: (val: unknown) => void) =>
-          resolve({ data: [], error: null }),
+        then: (
+          resolve: (val: unknown) => unknown,
+          reject?: (err: unknown) => unknown
+        ) =>
+          Promise.resolve(
+            hasOrdered
+              ? { data: null, error: { message: 'Network timeout' } }
+              : { data: [], error: null }
+          ).then(resolve, reject),
       };
       return chain;
     });

@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/view_picker_backdrop"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#66000000"
+    android:clickable="true"
+    android:focusable="true"
+    android:padding="24dp">
+
+    <LinearLayout
+        android:id="@+id/view_picker_card"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:layout_marginStart="12dp"
+        android:layout_marginEnd="12dp"
+        android:background="@drawable/widget_sheet_bg"
+        android:clickable="true"
+        android:focusable="true"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingBottom="12dp"
+            android:text="@string/widget_pick_one"
+            android:textColor="#F8FAFC"
+            android:textSize="19sp"
+            android:textStyle="bold" />
+
+        <RadioGroup
+            android:id="@+id/rg_widget_view_mode"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <RadioButton
+                android:id="@+id/rb_view_today"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:buttonTint="#6366F1"
+                android:minHeight="44dp"
+                android:paddingStart="10dp"
+                android:text="@string/widget_view_today"
+                android:textColor="#F8FAFC"
+                android:textSize="16sp" />
+
+            <RadioButton
+                android:id="@+id/rb_view_inbox"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:buttonTint="#6366F1"
+                android:minHeight="44dp"
+                android:paddingStart="10dp"
+                android:text="@string/widget_view_inbox"
+                android:textColor="#F8FAFC"
+                android:textSize="16sp" />
+
+            <RadioButton
+                android:id="@+id/rb_view_upcoming"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:buttonTint="#6366F1"
+                android:minHeight="44dp"
+                android:paddingStart="10dp"
+                android:text="@string/widget_view_upcoming"
+                android:textColor="#F8FAFC"
+                android:textSize="16sp" />
+
+            <RadioButton
+                android:id="@+id/rb_view_notes"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:buttonTint="#6366F1"
+                android:minHeight="44dp"
+                android:paddingStart="10dp"
+                android:text="@string/widget_view_notes"
+                android:textColor="#F8FAFC"
+                android:textSize="16sp" />
+        </RadioGroup>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="end"
+            android:orientation="horizontal"
+            android:paddingTop="12dp">
+
+            <TextView
+                android:id="@+id/btn_cancel_view_picker"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:clickable="true"
+                android:focusable="true"
+                android:paddingStart="14dp"
+                android:paddingTop="8dp"
+                android:paddingEnd="14dp"
+                android:paddingBottom="8dp"
+                android:text="@string/widget_cancel"
+                android:textColor="#94A3B8"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
+
+</FrameLayout>

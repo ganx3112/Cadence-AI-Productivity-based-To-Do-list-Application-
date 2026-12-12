@@ -5,6 +5,8 @@ import {
   Bell,
   Bot,
   Calendar,
+  CheckSquare,
+  FileText,
   Flame,
   Inbox,
   Menu,
@@ -32,6 +34,7 @@ import { GoalsView } from './components/productivity/GoalsView';
 import { HabitsView } from './components/productivity/HabitsView';
 import { SettingsView } from './components/settings/SettingsView';
 import { BulkActionsBar } from './components/tasks/BulkActionsBar';
+import { NoteCreatorSheet } from './components/notes/NoteCreatorSheet';
 import { InboxView } from './components/tasks/InboxView';
 import { ProjectView } from './components/tasks/ProjectView';
 import { TaskCreatorSheet } from './components/tasks/TaskCreatorSheet';
@@ -64,8 +67,11 @@ const AppShell: React.FC = () => {
     isCloudEnabled,
     activeNav,
     setActiveNav,
+    inboxViewMode,
     taskCreatorOpen,
     setTaskCreatorOpen,
+    setNoteCreatorOpen,
+    setSelectedNoteId,
     searchQuery,
     setSearchQuery,
     undo,
@@ -80,9 +86,11 @@ const AppShell: React.FC = () => {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [fabMenuOpen, setFabMenuOpen] = useState(false);
 
   const quickAddRef = useRef<HTMLInputElement | null>(null);
   const searchContainerRef = useRef<HTMLDivElement | null>(null);
+  const fabContainerRef = useRef<HTMLDivElement | null>(null);
   const activeNavRef = useRef(activeNav);
   activeNavRef.current = activeNav;
   const unreadNotifs = snapshot.notifications.filter((n) => !n.read).length;
@@ -90,6 +98,8 @@ const AppShell: React.FC = () => {
 
   useBackButtonDismiss(searchExpanded, () => setSearchExpanded(false));
   useOutsideDismiss(searchContainerRef, searchExpanded, () => setSearchExpanded(false));
+  useBackButtonDismiss(fabMenuOpen, () => setFabMenuOpen(false));
+  useOutsideDismiss(fabContainerRef, fabMenuOpen, () => setFabMenuOpen(false));
 
   // Android hardware back button: dismiss open popups/modals/drawers first
   useEffect(() => {
@@ -162,7 +172,11 @@ const AppShell: React.FC = () => {
     switch (activeNav.kind) {
       case 'today':
       case 'inbox':
-        return 'Inbox';
+        return inboxViewMode === 'today'
+          ? 'Today'
+          : inboxViewMode === 'notes'
+          ? 'Notes'
+          : 'Inbox';
       case 'calendar':
         return 'Calendar';
       case 'ai':
@@ -393,16 +407,58 @@ const AppShell: React.FC = () => {
           <div className="mx-auto max-w-5xl">{renderMainView()}</div>
         </main>
 
-        {/* Prominent Floating Action Button (+) */}
+        {/* Prominent Floating Action Button (+) with Task / Note Speed-Dial Chooser */}
         {showFab && (
-          <button
-            type="button"
-            onClick={() => setTaskCreatorOpen(true)}
-            aria-label="Add new task"
-            className="fixed bottom-20 right-5 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--accent)] text-white shadow-xl transition hover:scale-105 hover:bg-[var(--accent-hover)] md:bottom-8 md:right-8"
+          <div
+            ref={fabContainerRef}
+            className="fixed bottom-20 right-5 z-30 flex flex-col items-end gap-2.5 md:bottom-8 md:right-8"
           >
-            <Plus className="h-6 w-6" />
-          </button>
+            {fabMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Quick create options"
+                className="flex flex-col items-end gap-2 mb-1"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setFabMenuOpen(false);
+                    setSelectedNoteId(null);
+                    setNoteCreatorOpen(true);
+                  }}
+                  className="flex items-center gap-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-[14px] font-semibold text-[var(--text-primary)] shadow-[var(--shadow-float)] transition hover:border-[var(--accent)]"
+                >
+                  <FileText className="h-4 w-4 text-[var(--accent)]" />
+                  <span>Add Note</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setFabMenuOpen(false);
+                    setTaskCreatorOpen(true);
+                  }}
+                  className="flex items-center gap-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-[14px] font-semibold text-[var(--text-primary)] shadow-[var(--shadow-float)] transition hover:border-[var(--accent)]"
+                >
+                  <CheckSquare className="h-4 w-4 text-[var(--accent)]" />
+                  <span>Add Task</span>
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setFabMenuOpen((v) => !v)}
+              aria-label={fabMenuOpen ? 'Close create menu' : 'Create task or note'}
+              aria-expanded={fabMenuOpen}
+              className={`flex h-14 w-14 items-center justify-center rounded-full bg-[var(--accent)] text-white shadow-xl transition hover:scale-105 hover:bg-[var(--accent-hover)] ${
+                fabMenuOpen ? 'rotate-45' : ''
+              }`}
+            >
+              <Plus className="h-6 w-6" />
+            </button>
+          </div>
         )}
 
         {/* Exact 5-Tab Bottom Navigation Bar: Inbox, Calendar, AI, Habits, Focus */}
@@ -451,6 +507,7 @@ const AppShell: React.FC = () => {
           activeNav.kind === 'project' ? activeNav.projectId : 'inbox'
         }
       />
+      <NoteCreatorSheet />
       <TaskDetailDrawer />
       <AIAssistantDrawer open={aiDrawerOpen} onClose={() => setAiDrawerOpen(false)} />
       <NotificationsPopover open={notifOpen} onClose={() => setNotifOpen(false)} />

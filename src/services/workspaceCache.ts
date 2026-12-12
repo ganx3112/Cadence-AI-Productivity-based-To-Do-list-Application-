@@ -69,6 +69,7 @@ export function readWorkspaceCache(
         goals: Array.isArray(snap.goals) ? snap.goals : [],
         focusSessions: Array.isArray(snap.focusSessions) ? snap.focusSessions : [],
         notifications: Array.isArray(snap.notifications) ? snap.notifications : [],
+        notes: Array.isArray(snap.notes) ? snap.notes : [],
         preferences: mergePreferences(snap.preferences),
       },
     };

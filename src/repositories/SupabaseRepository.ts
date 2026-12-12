@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createEmptyWorkspace, mergePreferences } from '../data/seedData';
+import { deleteLocalNote, readLocalNotes, upsertLocalNote, writeLocalNotes } from '../services/notesStorage';
 import { supabase } from '../services/supabase';
 import type {
   AppNotification,
@@ -9,6 +10,7 @@ import type {
   Goal,
   Habit,
   Label,
+  Note,
   Project,
   SavedFilter,
   Section,
@@ -18,6 +20,21 @@ import type {
 } from '../types/domain';
 import type { AuthUser, ExportBundle, IDataRepository, WorkspaceSnapshot } from '../types/storage';
 import { IndexedDBRepository } from './IndexedDBRepository';
+
+function isMissingNotesTableError(
+  err: { code?: string; message?: string } | null | undefined
+): boolean {
+  if (!err) return false;
+  const code = (err.code ?? '').toUpperCase();
+  const msg = (err.message ?? '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('public.notes') ||
+    msg.includes('could not find the table') ||
+    msg.includes('does not exist')
+  );
+}
 
 export class SupabaseRepository implements IDataRepository {
   readonly backend = 'supabase' as const;
@@ -85,6 +102,7 @@ export class SupabaseRepository implements IDataRepository {
       goalsRes,
       sessionsRes,
       notifRes,
+      notesRes,
       prefsRes,
     ] = await Promise.all([
       this.client.from('tasks').select('*').order('sort_order', { ascending: true }),
@@ -97,6 +115,15 @@ export class SupabaseRepository implements IDataRepository {
       this.client.from('goals').select('*'),
       this.client.from('focus_sessions').select('*'),
       this.client.from('notifications').select('*').order('created_at', { ascending: false }),
+      this.client
+        .from('notes')
+        .select('*')
+        .order('is_pinned', { ascending: false })
+        .order('updated_at', { ascending: false })
+        .then(
+          (r) => r,
+          (err) => ({ data: null, error: { message: err instanceof Error ? err.message : 'notes query failed' } })
+        ),
       this.client
         .from('user_preferences')
         .select('preferences')
@@ -245,6 +272,32 @@ export class SupabaseRepository implements IDataRepository {
       createdAt: r.created_at,
     }));
 
+    const localNotes = readLocalNotes(resolvedUserId);
+    let notes: Note[] = localNotes;
+    if (!notesRes.error && Array.isArray(notesRes.data)) {
+      const remoteNotes: Note[] = notesRes.data.map((r: Record<string, any>) => ({
+        id: r.id,
+        title: r.title ?? '',
+        body: r.body ?? '',
+        color: r.color ?? '#6366f1',
+        tags: Array.isArray(r.tags) ? r.tags : [],
+        isPinned: Boolean(r.is_pinned),
+        createdAt: r.created_at ?? new Date().toISOString(),
+        updatedAt: r.updated_at ?? new Date().toISOString(),
+      }));
+      // Merge any unsynced local-only notes that don't exist remotely yet
+      const remoteIds = new Set(remoteNotes.map((n) => n.id));
+      const localOnly = localNotes.filter((n) => !remoteIds.has(n.id));
+      notes = [...localOnly, ...remoteNotes].sort((a, b) => {
+        if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+        return b.updatedAt.localeCompare(a.updatedAt);
+      });
+      writeLocalNotes(notes, resolvedUserId);
+    } else if (notesRes.error && !isMissingNotesTableError(notesRes.error)) {
+      // Non-destructive fallback to localStorage notes if remote notes query fails
+      notes = localNotes;
+    }
+
     const storedPrefs = prefsRes.data?.preferences as Partial<UserPreferences> | undefined;
     this.hasRemotePreferences = Boolean(storedPrefs && typeof storedPrefs === 'object');
     const preferences: UserPreferences = mergePreferences(storedPrefs);
@@ -260,6 +313,7 @@ export class SupabaseRepository implements IDataRepository {
       goals,
       focusSessions,
       notifications,
+      notes,
       preferences,
     };
   }
@@ -523,6 +577,48 @@ export class SupabaseRepository implements IDataRepository {
     await this.requireSessionUserId();
     const { error } = await this.client.from('notifications').delete().eq('id', id);
     if (error) throw new Error(error.message);
+  }
+
+  async saveNote(note: Note): Promise<void> {
+    const uid = await this.requireSessionUserId();
+    upsertLocalNote(note, uid);
+    try {
+      const { error } = await this.client.from('notes').upsert({
+        id: note.id,
+        user_id: uid,
+        title: note.title,
+        body: note.body,
+        color: note.color,
+        tags: note.tags,
+        is_pinned: note.isPinned,
+        created_at: note.createdAt,
+        updated_at: note.updatedAt,
+      });
+      if (error && !isMissingNotesTableError(error)) {
+        throw new Error(error.message);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!isMissingNotesTableError({ message: msg })) {
+        throw err;
+      }
+    }
+  }
+
+  async deleteNote(id: string): Promise<void> {
+    const uid = await this.requireSessionUserId();
+    deleteLocalNote(id, uid);
+    try {
+      const { error } = await this.client.from('notes').delete().eq('id', id);
+      if (error && !isMissingNotesTableError(error)) {
+        throw new Error(error.message);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!isMissingNotesTableError({ message: msg })) {
+        throw err;
+      }
+    }
   }
 
   async savePreferences(prefs: UserPreferences): Promise<void> {

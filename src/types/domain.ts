@@ -163,6 +163,17 @@ export interface AppNotification {
   createdAt: string;
 }
 
+export interface Note {
+  id: string;
+  title: string;
+  body: string;
+  color: string;
+  tags: string[];
+  isPinned: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type ColorThemeId = 'indigo' | 'sage' | 'terracotta' | 'ocean' | 'rose' | 'amber' | 'custom';
 export type DensityMode = 'compact' | 'comfortable' | 'spacious';

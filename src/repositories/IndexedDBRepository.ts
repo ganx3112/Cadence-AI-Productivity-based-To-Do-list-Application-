@@ -8,6 +8,7 @@ import type {
   Goal,
   Habit,
   Label,
+  Note,
   Project,
   SavedFilter,
   Section,
@@ -15,6 +16,7 @@ import type {
   TimeBlock,
   UserPreferences,
 } from '../types/domain';
+import { deleteLocalNote, readLocalNotes, upsertLocalNote, writeLocalNotes } from '../services/notesStorage';
 import type { ExportBundle, IDataRepository, WorkspaceSnapshot } from '../types/storage';
 
 interface CadenceDBSchema extends DBSchema {
@@ -28,12 +30,13 @@ interface CadenceDBSchema extends DBSchema {
   goals: { key: string; value: Goal };
   focusSessions: { key: string; value: FocusSession };
   notifications: { key: string; value: AppNotification };
+  notes: { key: string; value: Note };
   attachments: { key: string; value: AttachmentRecord };
   meta: { key: string; value: { id: string; value: unknown } };
 }
 
 const DB_NAME = 'cadence-workspace-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const PREFS_KEY = 'user_preferences';
 
 export class IndexedDBRepository implements IDataRepository {
@@ -55,6 +58,7 @@ export class IndexedDBRepository implements IDataRepository {
           'goals',
           'focusSessions',
           'notifications',
+          'notes',
           'attachments',
           'meta',
         ];
@@ -85,6 +89,7 @@ export class IndexedDBRepository implements IDataRepository {
       goals,
       focusSessions,
       notifications,
+      notes,
       prefsRecord,
     ] = await Promise.all([
       db.getAll('tasks'),
@@ -97,11 +102,16 @@ export class IndexedDBRepository implements IDataRepository {
       db.getAll('goals'),
       db.getAll('focusSessions'),
       db.getAll('notifications'),
+      db.getAll('notes'),
       db.get('meta', PREFS_KEY),
     ]);
 
     const storedPrefs = prefsRecord?.value as Partial<UserPreferences> | undefined;
     const preferences: UserPreferences = mergePreferences(storedPrefs);
+    const mergedNotes = notes.length > 0 ? notes : readLocalNotes(null);
+    if (notes.length > 0) {
+      writeLocalNotes(notes, null);
+    }
 
     const empty = createEmptyWorkspace();
     return {
@@ -115,6 +125,10 @@ export class IndexedDBRepository implements IDataRepository {
       goals,
       focusSessions,
       notifications: notifications.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+      notes: mergedNotes.sort((a, b) => {
+        if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+        return b.updatedAt.localeCompare(a.updatedAt);
+      }),
       preferences,
     };
   }
@@ -241,6 +255,18 @@ export class IndexedDBRepository implements IDataRepository {
     await db.delete('notifications', id);
   }
 
+  async saveNote(note: Note): Promise<void> {
+    upsertLocalNote(note, null);
+    const db = await this.ensureDb();
+    await db.put('notes', note);
+  }
+
+  async deleteNote(id: string): Promise<void> {
+    deleteLocalNote(id, null);
+    const db = await this.ensureDb();
+    await db.delete('notes', id);
+  }
+
   async savePreferences(prefs: UserPreferences): Promise<void> {
     const db = await this.ensureDb();
     await db.put('meta', { id: PREFS_KEY, value: prefs });
@@ -316,6 +342,7 @@ export class IndexedDBRepository implements IDataRepository {
     await putAll('goals', d.goals);
     await putAll('focusSessions', d.focusSessions);
     await putAll('notifications', d.notifications);
+    await putAll('notes', d.notes);
 
     if (d.preferences && mode === 'replace') {
       await this.savePreferences(d.preferences);
@@ -337,6 +364,7 @@ export class IndexedDBRepository implements IDataRepository {
       'goals',
       'focusSessions',
       'notifications',
+      'notes',
       'attachments',
     ];
     for (const s of stores) {
