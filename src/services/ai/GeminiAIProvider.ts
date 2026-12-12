@@ -24,7 +24,7 @@ function extractJson<T>(text: string): T {
 export class GeminiAIProvider implements IAIProvider {
   readonly id = 'gemini' as const;
 
-  constructor(private model = 'gemini-2.5-flash') {}
+  constructor(private model = 'gemini-3.8-flash') {}
 
   private getApiKey(): string {
     return (import.meta.env.VITE_GEMINI_API_KEY ?? '').trim();
@@ -39,8 +39,9 @@ export class GeminiAIProvider implements IAIProvider {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
+      const cleanModel = this.model.trim().replace(/^models\//i, '');
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-        this.model
+        cleanModel
       )}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
       const res = await fetch(endpoint, {

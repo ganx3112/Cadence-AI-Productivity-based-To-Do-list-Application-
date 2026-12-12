@@ -57,7 +57,11 @@ export interface ConsiliumContext {
   todayKey: string;
 }
 
-const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'] as const;
+export const GEMINI_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+] as const;
 const MAX_HISTORY_MESSAGES = 16;
 
 function getGeminiApiKey(): string {
@@ -367,8 +371,9 @@ async function callGeminiModel(
   const timer = window.setTimeout(() => controller.abort(), 30000);
 
   try {
+    const cleanModel = model.trim().replace(/^models\//i, '');
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      model
+      cleanModel
     )}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
     const res = await resilientFetch(endpoint, {

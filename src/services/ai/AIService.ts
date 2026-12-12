@@ -25,7 +25,7 @@ export function getDefaultAISettings(): AISettings {
     preferredProvider: 'heuristic',
     ollamaUrl: import.meta.env.VITE_OLLAMA_URL || 'http://localhost:11434',
     ollamaModel: 'llama3.2',
-    geminiModel: 'gemini-2.5-flash',
+    geminiModel: 'gemini-3.8-flash',
     autoSuggestOnNewTask: true,
   };
 }

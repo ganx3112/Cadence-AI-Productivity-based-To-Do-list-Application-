@@ -145,7 +145,7 @@ describe('Consilium language detection & response parsing', () => {
       vi.unstubAllEnvs();
     });
 
-    it('uses gemini-2.5-flash by default and returns English grammar corrections', async () => {
+    it('uses gemini-3.8-flash by default without duplicate models/ and returns English grammar corrections', async () => {
       vi.stubEnv('VITE_GEMINI_API_KEY', 'test-gemini-key');
       const fetchSpy = vi.spyOn(window, 'fetch').mockResolvedValueOnce(
         new Response(
@@ -188,19 +188,22 @@ describe('Consilium language detection & response parsing', () => {
         baseContext
       );
 
-      expect(res.modelUsed).toBe('gemini-2.5-flash');
+      expect(res.modelUsed).toBe('gemini-3.8-flash');
       expect(res.grammarCorrections).toEqual([
         { original: 'asignmnt', corrected: 'assignment', note: 'Spelling', reason: 'Spelling' },
       ]);
       expect(res.actions).toHaveLength(1);
-      expect(String(fetchSpy.mock.calls[0]?.[0])).toContain('gemini-2.5-flash');
+      const calledUrl = String(fetchSpy.mock.calls[0]?.[0]);
+      expect(calledUrl).toContain('/v1beta/models/gemini-3.8-flash:generateContent');
+      expect(calledUrl).not.toContain('models/models/');
     });
 
-    it('falls back from gemini-2.5-flash to gemini-2.0-flash and preserves Tanglish input', async () => {
+    it('falls back through gemini-3.8-flash -> gemini-3.6-flash -> gemini-3.5-flash-lite and preserves Tanglish input', async () => {
       vi.stubEnv('VITE_GEMINI_API_KEY', 'test-gemini-key');
       const fetchSpy = vi
         .spyOn(window, 'fetch')
-        .mockResolvedValueOnce(new Response('Model unavailable', { status: 503 }))
+        .mockResolvedValueOnce(new Response('Model unavailable', { status: 404 }))
+        .mockResolvedValueOnce(new Response('Rate limited', { status: 429 }))
         .mockResolvedValueOnce(
           new Response(
             JSON.stringify({
@@ -245,10 +248,11 @@ describe('Consilium language detection & response parsing', () => {
         baseContext
       );
 
-      expect(fetchSpy).toHaveBeenCalledTimes(2);
-      expect(String(fetchSpy.mock.calls[0]?.[0])).toContain('gemini-2.5-flash');
-      expect(String(fetchSpy.mock.calls[1]?.[0])).toContain('gemini-2.0-flash');
-      expect(res.modelUsed).toBe('gemini-2.0-flash');
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
+      expect(String(fetchSpy.mock.calls[0]?.[0])).toContain('/v1beta/models/gemini-3.8-flash:generateContent');
+      expect(String(fetchSpy.mock.calls[1]?.[0])).toContain('/v1beta/models/gemini-3.6-flash:generateContent');
+      expect(String(fetchSpy.mock.calls[2]?.[0])).toContain('/v1beta/models/gemini-3.5-flash-lite:generateContent');
+      expect(res.modelUsed).toBe('gemini-3.5-flash-lite');
       expect(res.grammarCorrections).toEqual([]);
       expect(res.actions).toHaveLength(1);
       expect(res.actions[0].payload.title).toBe('Nalaki morning 7 mani ku padikanum');

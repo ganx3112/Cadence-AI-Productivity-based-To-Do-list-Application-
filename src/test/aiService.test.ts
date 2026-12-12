@@ -19,7 +19,7 @@ describe('AIService across all 3 providers + fallback', () => {
       preferredProvider: 'heuristic',
       ollamaUrl: 'http://localhost:11434',
       ollamaModel: 'llama3.2',
-      geminiModel: 'gemini-2.5-flash',
+      geminiModel: 'gemini-3.8-flash',
       autoSuggestOnNewTask: true,
     };
 
@@ -86,7 +86,7 @@ describe('AIService across all 3 providers + fallback', () => {
       preferredProvider: 'ollama',
       ollamaUrl: 'http://localhost:11434',
       ollamaModel: 'llama3.2',
-      geminiModel: 'gemini-2.5-flash',
+      geminiModel: 'gemini-3.8-flash',
       autoSuggestOnNewTask: true,
     };
 
@@ -118,7 +118,7 @@ describe('AIService across all 3 providers + fallback', () => {
       preferredProvider: 'gemini',
       ollamaUrl: 'http://localhost:11434',
       ollamaModel: 'llama3.2',
-      geminiModel: 'gemini-2.5-flash',
+      geminiModel: 'gemini-3.8-flash',
       autoSuggestOnNewTask: true,
     };
 
