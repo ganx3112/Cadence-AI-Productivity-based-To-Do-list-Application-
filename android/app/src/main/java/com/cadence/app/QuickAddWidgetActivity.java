@@ -10,6 +10,10 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 public class QuickAddWidgetActivity extends AppCompatActivity {
 
@@ -26,17 +30,32 @@ public class QuickAddWidgetActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        setContentView(R.layout.activity_quick_add_widget);
-
         if (getWindow() != null) {
+            WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
             getWindow().setSoftInputMode(
-                WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
-                    | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                    | WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
             );
         }
+        setContentView(R.layout.activity_quick_add_widget);
 
         View backdrop = findViewById(R.id.quick_add_backdrop);
         View sheet = findViewById(R.id.quick_add_sheet);
+
+        ViewCompat.setOnApplyWindowInsetsListener(backdrop, (view, windowInsets) -> {
+            Insets imeInsets = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+            Insets systemBars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars());
+            int bottomInset = Math.max(imeInsets.bottom, systemBars.bottom);
+            view.setPadding(
+                systemBars.left,
+                systemBars.top,
+                systemBars.right,
+                bottomInset
+            );
+            return WindowInsetsCompat.CONSUMED;
+        });
+        ViewCompat.requestApplyInsets(backdrop);
+
         btnKindTask = findViewById(R.id.btn_kind_task);
         btnKindNote = findViewById(R.id.btn_kind_note);
         btnTargetToday = findViewById(R.id.btn_target_today);

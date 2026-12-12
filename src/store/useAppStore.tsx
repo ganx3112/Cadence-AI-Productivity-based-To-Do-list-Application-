@@ -32,7 +32,14 @@ import {
   saveGoogleCalendarToken,
   upsertGoogleCalendarEventForTask,
 } from '../services/googleCalendar';
-import { consumePendingWidgetQueues, syncAndroidWidgets, type PendingWidgetQueues } from '../services/widgetBridge';
+import {
+  addWidgetLaunchListener,
+  consumePendingWidgetLaunch,
+  consumePendingWidgetQueues,
+  extractWidgetRouteFromUrl,
+  syncAndroidWidgets,
+  type PendingWidgetQueues,
+} from '../services/widgetBridge';
 import {
   deleteLocalNote,
   readLocalNotes,
@@ -395,6 +402,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const isAuthenticatingRef = useRef(isAuthenticating);
   isAuthenticatingRef.current = isAuthenticating;
   const handledOAuthUrlsRef = useRef<Set<string>>(new Set());
+  const pendingWidgetRouteRef = useRef<string | null>(null);
+  const activeNavRef = useRef(activeNav);
+  activeNavRef.current = activeNav;
   const widgetQueueSyncingRef = useRef(false);
   const processedWidgetAddIdsRef = useRef<Set<string>>(new Set());
   const authUserRef = useRef(authUser);
@@ -436,6 +446,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.location.hash = nextHash;
     }
   }, []);
+
+  const applyWidgetRoute = useCallback(
+    (rawRoute: string) => {
+      const route = rawRoute.trim().replace(/^\/+/, '');
+      if (!route && route !== '') return;
+      const lower = route.toLowerCase();
+      pendingWidgetRouteRef.current = lower || 'inbox';
+
+      if (lower === 'today') {
+        setInboxViewMode('today');
+        setActiveNav({ kind: 'inbox' });
+      } else if (lower === 'inbox' || lower === '') {
+        setInboxViewMode('inbox');
+        setActiveNav({ kind: 'inbox' });
+      } else if (lower === 'notes') {
+        setInboxViewMode('notes');
+        setActiveNav({ kind: 'inbox' });
+      } else if (lower === 'ai' || lower === 'consilium') {
+        setActiveNav({ kind: 'ai' });
+      } else if (lower === 'add') {
+        setActiveNav({ kind: 'inbox' });
+        setTaskCreatorOpen(true);
+      } else if (lower === 'add-note') {
+        setInboxViewMode('notes');
+        setActiveNav({ kind: 'inbox' });
+        setNoteCreatorOpen(true);
+      } else if (lower.startsWith('task/')) {
+        const taskId = decodeURIComponent(route.slice(5));
+        if (taskId) {
+          setActiveNav({ kind: 'inbox' });
+          setSelectedTaskId(taskId);
+        }
+      } else if (lower.startsWith('note/')) {
+        const noteId = decodeURIComponent(route.slice(5));
+        if (noteId) {
+          setInboxViewMode('notes');
+          setActiveNav({ kind: 'inbox' });
+          setSelectedNoteId(noteId);
+        }
+      }
+    },
+    [setActiveNav]
+  );
 
   useEffect(() => {
     const onHash = () => setActiveNavState(parseNavFromHash());
@@ -875,7 +928,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (event === 'SIGNED_IN') {
           void bootRepository(session.user);
           if (!recoveryRef.current) {
-            setActiveNav({ kind: snapshotRef.current.preferences.defaultHomeView || 'inbox' });
+            if (pendingWidgetRouteRef.current) {
+              applyWidgetRoute(pendingWidgetRouteRef.current);
+            } else if (activeNavRef.current.kind === 'login') {
+              setActiveNav({ kind: snapshotRef.current.preferences.defaultHomeView || 'inbox' });
+            }
           }
         }
       }
@@ -883,7 +940,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       listener.subscription.unsubscribe();
     };
-  }, [bootRepository, setActiveNav]);
+  }, [applyWidgetRoute, bootRepository, setActiveNav]);
 
   // Handle native Capacitor OAuth deep-link callback (com.cadence.app://login-callback)
   useEffect(() => {
@@ -1010,50 +1067,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [bootRepository, pushToast, setActiveNav]);
 
-  // Handle native Android widget deep links (com.cadence.app://widget/...)
+  // Handle native Android widget deep links (com.cadence.app://widget/... and MainActivity onNewIntent)
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
     let cancelled = false;
 
     const handleWidgetDeepLink = (url: string) => {
-      if (cancelled || !url.startsWith('com.cadence.app://widget')) return;
-      try {
-        const parsed = new URL(url);
-        const route = parsed.pathname.replace(/^\/+/, '');
-        if (route === 'today') {
-          setInboxViewMode('today');
-          setActiveNav({ kind: 'inbox' });
-        } else if (route === 'inbox' || route === '') {
-          setInboxViewMode('inbox');
-          setActiveNav({ kind: 'inbox' });
-        } else if (route === 'notes') {
-          setInboxViewMode('notes');
-          setActiveNav({ kind: 'inbox' });
-        } else if (route === 'ai') {
-          setActiveNav({ kind: 'ai' });
-        } else if (route === 'add') {
-          setActiveNav({ kind: 'inbox' });
-          setTaskCreatorOpen(true);
-        } else if (route === 'add-note') {
-          setInboxViewMode('notes');
-          setActiveNav({ kind: 'inbox' });
-          setNoteCreatorOpen(true);
-        } else if (route.startsWith('task/')) {
-          const taskId = decodeURIComponent(route.slice(5));
-          if (taskId) {
-            setActiveNav({ kind: 'inbox' });
-            setSelectedTaskId(taskId);
-          }
-        } else if (route.startsWith('note/')) {
-          const noteId = decodeURIComponent(route.slice(5));
-          if (noteId) {
-            setInboxViewMode('notes');
-            setActiveNav({ kind: 'inbox' });
-            setSelectedNoteId(noteId);
-          }
-        }
-      } catch {
-        // ignore malformed deep link URL
+      if (cancelled) return;
+      const route = extractWidgetRouteFromUrl(url);
+      if (route !== null) {
+        applyWidgetRoute(route);
       }
     };
 
@@ -1063,15 +1086,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     });
 
-    const listenerPromise = CapacitorApp.addListener('appUrlOpen', ({ url }) => {
+    void consumePendingWidgetLaunch().then((route) => {
+      if (route && !cancelled) {
+        applyWidgetRoute(route);
+      }
+    });
+
+    const urlListenerPromise = CapacitorApp.addListener('appUrlOpen', ({ url }) => {
       handleWidgetDeepLink(url);
+    });
+
+    const bridgeListenerPromise = addWidgetLaunchListener((route) => {
+      if (!cancelled) {
+        applyWidgetRoute(route);
+      }
+    });
+
+    const stateListenerPromise = CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+      if (!isActive || cancelled) return;
+      void consumePendingWidgetLaunch().then((route) => {
+        if (route && !cancelled) {
+          applyWidgetRoute(route);
+        }
+      });
     });
 
     return () => {
       cancelled = true;
-      void listenerPromise.then((handle) => handle.remove());
+      void urlListenerPromise.then((handle) => handle.remove());
+      if (bridgeListenerPromise) {
+        void bridgeListenerPromise.then((handle) => handle.remove());
+      }
+      void stateListenerPromise.then((handle) => handle.remove());
     };
-  }, [setActiveNav]);
+  }, [applyWidgetRoute]);
 
   // Sync pending widget completions & quick-adds whenever the Android app returns to foreground
   useEffect(() => {
@@ -1225,9 +1273,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!authUser && activeNav.kind !== 'login') {
       setActiveNav({ kind: 'login' });
     } else if (authUser && activeNav.kind === 'login' && !passwordRecoveryMode) {
-      setActiveNav({ kind: snapshotRef.current.preferences.defaultHomeView || 'inbox' });
+      if (pendingWidgetRouteRef.current) {
+        applyWidgetRoute(pendingWidgetRouteRef.current);
+      } else {
+        setActiveNav({ kind: snapshotRef.current.preferences.defaultHomeView || 'inbox' });
+      }
     }
-  }, [activeNav.kind, authUser, isAuthenticating, loading, passwordRecoveryMode, setActiveNav]);
+  }, [
+    activeNav.kind,
+    applyWidgetRoute,
+    authUser,
+    isAuthenticating,
+    loading,
+    passwordRecoveryMode,
+    setActiveNav,
+  ]);
 
   const signOut = useCallback(async () => {
     if (supabase) {

@@ -15,7 +15,7 @@ public class ConsiliumWidgetProvider extends AppWidgetProvider {
                 R.id.widget_consilium_root,
                 WidgetDeepLinkHelper.createDeepLinkPendingIntent(
                     context,
-                    "com.cadence.app://widget/ai",
+                    "com.cadence.app://widget/consilium",
                     4001
                 )
             );

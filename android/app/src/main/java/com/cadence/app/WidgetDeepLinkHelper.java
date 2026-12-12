@@ -31,6 +31,7 @@ public final class WidgetDeepLinkHelper {
     public static final String KEY_WIDGET_VIEW_MODE = "widgetViewMode";
     public static final String KEY_PENDING_ACTIONS = "pending_widget_actions";
     public static final String KEY_PENDING_ADDS = "pending_widget_adds";
+    public static final String KEY_PENDING_WIDGET_ROUTE = "pending_widget_route";
 
     public static final String VIEW_TODAY = "today";
     public static final String VIEW_INBOX = "inbox";
@@ -42,6 +43,7 @@ public final class WidgetDeepLinkHelper {
     public static final String EXTRA_ITEM_ACTION = "widget_item_action";
     public static final String EXTRA_TASK_ID = "task_id";
     public static final String EXTRA_DEEP_LINK_URL = "deep_link_url";
+    public static final String EXTRA_WIDGET_ROUTE = "widget_route";
 
     private WidgetDeepLinkHelper() {}
 
@@ -50,7 +52,13 @@ public final class WidgetDeepLinkHelper {
         String url,
         int requestCode
     ) {
-        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url), context, MainActivity.class);
+        Uri uri = Uri.parse(url);
+        String route = extractWidgetRouteFromUri(uri);
+        Intent intent = new Intent(Intent.ACTION_VIEW, uri, context, MainActivity.class);
+        if (route != null && !route.isEmpty()) {
+            intent.putExtra(EXTRA_WIDGET_ROUTE, route);
+        }
+        intent.putExtra(EXTRA_DEEP_LINK_URL, url);
         intent.addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK
                 | Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -58,6 +66,39 @@ public final class WidgetDeepLinkHelper {
         );
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
         return PendingIntent.getActivity(context, requestCode, intent, flags);
+    }
+
+    public static String extractWidgetRouteFromUri(Uri uri) {
+        if (uri == null) return null;
+        if (!"com.cadence.app".equals(uri.getScheme())) return null;
+        if (!"widget".equals(uri.getHost())) return null;
+        String path = uri.getPath();
+        if (path == null) return "";
+        return path.replaceFirst("^/+", "");
+    }
+
+    public static String extractWidgetRouteFromIntent(Intent intent) {
+        if (intent == null) return null;
+        String explicit = intent.getStringExtra(EXTRA_WIDGET_ROUTE);
+        if (explicit != null && !explicit.trim().isEmpty()) {
+            return explicit.trim();
+        }
+        Uri data = intent.getData();
+        String uriRoute = extractWidgetRouteFromUri(data);
+        if (uriRoute != null && !uriRoute.isEmpty()) {
+            return uriRoute;
+        }
+        String extraUrl = intent.getStringExtra(EXTRA_DEEP_LINK_URL);
+        if (extraUrl != null && !extraUrl.trim().isEmpty()) {
+            return extractWidgetRouteFromUri(Uri.parse(extraUrl.trim()));
+        }
+        return null;
+    }
+
+    public static void savePendingWidgetRoute(Context context, String route) {
+        if (context == null || route == null || route.trim().isEmpty()) return;
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        prefs.edit().putString(KEY_PENDING_WIDGET_ROUTE, route.trim()).apply();
     }
 
     public static PendingIntent createQuickAddPendingIntent(Context context, int requestCode) {

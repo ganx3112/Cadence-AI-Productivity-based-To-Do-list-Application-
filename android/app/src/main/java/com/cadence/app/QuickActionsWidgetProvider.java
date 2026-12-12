@@ -34,7 +34,7 @@ public class QuickActionsWidgetProvider extends AppWidgetProvider {
                 R.id.btn_widget_ai,
                 WidgetDeepLinkHelper.createDeepLinkPendingIntent(
                     context,
-                    "com.cadence.app://widget/ai",
+                    "com.cadence.app://widget/consilium",
                     1003
                 )
             );

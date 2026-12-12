@@ -83,7 +83,7 @@ public class TaskListWidgetProvider extends AppWidgetProvider {
                 R.id.widget_task_ai_btn,
                 WidgetDeepLinkHelper.createDeepLinkPendingIntent(
                     context,
-                    "com.cadence.app://widget/ai",
+                    "com.cadence.app://widget/consilium",
                     3002
                 )
             );

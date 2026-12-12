@@ -1,4 +1,4 @@
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import type { ColorThemeId } from '../types/domain';
 import type { WorkspaceSnapshot } from '../types/storage';
 import { addDays, toLocalDateKey } from '../utils/dates';
@@ -58,6 +58,11 @@ export interface WidgetStatePayload {
 interface CadenceWidgetBridgePlugin {
   updateWidgetState(options: WidgetStatePayload): Promise<{ updated: boolean }>;
   consumePendingWidgetQueues(): Promise<{ actionsJson?: string; addsJson?: string }>;
+  consumePendingWidgetLaunch(): Promise<{ route?: string }>;
+  addListener(
+    eventName: 'widgetLaunch',
+    listenerFunc: (data: { route?: string }) => void
+  ): Promise<PluginListenerHandle>;
 }
 
 const CadenceWidgetBridge = registerPlugin<CadenceWidgetBridgePlugin>('CadenceWidgetBridge');
@@ -253,5 +258,49 @@ export async function consumePendingWidgetQueues(): Promise<PendingWidgetQueues>
     return parsePendingWidgetQueues(result?.actionsJson, result?.addsJson);
   } catch {
     return { actions: [], adds: [] };
+  }
+}
+
+export function extractWidgetRouteFromUrl(rawUrl: string): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed.startsWith('com.cadence.app://widget')) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.pathname.replace(/^\/+/, '').toLowerCase();
+  } catch {
+    return trimmed
+      .replace(/^com\.cadence\.app:\/\/widget\/?/, '')
+      .split('?')[0]
+      .toLowerCase();
+  }
+}
+
+export async function consumePendingWidgetLaunch(): Promise<string | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    const res = await CadenceWidgetBridge.consumePendingWidgetLaunch();
+    const route = res?.route?.trim();
+    return route ? route.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function addWidgetLaunchListener(
+  onLaunch: (route: string) => void
+): Promise<PluginListenerHandle> | null {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    return CadenceWidgetBridge.addListener('widgetLaunch', (data) => {
+      const route = data?.route?.trim().toLowerCase();
+      if (route) {
+        onLaunch(route);
+      }
+    }).catch(() => ({
+      remove: async () => {},
+    }));
+  } catch {
+    return null;
   }
 }

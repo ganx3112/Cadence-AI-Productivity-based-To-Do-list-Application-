@@ -7,9 +7,27 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.lang.ref.WeakReference;
 
 @CapacitorPlugin(name = "CadenceWidgetBridge")
 public class CadenceWidgetBridgePlugin extends Plugin {
+
+    private static WeakReference<CadenceWidgetBridgePlugin> activeInstance = new WeakReference<>(null);
+
+    @Override
+    public void load() {
+        super.load();
+        activeInstance = new WeakReference<>(this);
+    }
+
+    public static void emitWidgetLaunch(String route) {
+        CadenceWidgetBridgePlugin plugin = activeInstance.get();
+        if (plugin != null && route != null && !route.trim().isEmpty()) {
+            JSObject payload = new JSObject();
+            payload.put("route", route.trim());
+            plugin.notifyListeners("widgetLaunch", payload);
+        }
+    }
 
     @PluginMethod
     public void updateWidgetState(PluginCall call) {
@@ -67,6 +85,21 @@ public class CadenceWidgetBridgePlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("actionsJson", actionsJson);
         ret.put("addsJson", addsJson);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void consumePendingWidgetLaunch(PluginCall call) {
+        Context context = getContext();
+        SharedPreferences prefs = context.getSharedPreferences(
+            WidgetDeepLinkHelper.PREFS_NAME,
+            Context.MODE_PRIVATE
+        );
+        String route = prefs.getString(WidgetDeepLinkHelper.KEY_PENDING_WIDGET_ROUTE, "");
+        prefs.edit().remove(WidgetDeepLinkHelper.KEY_PENDING_WIDGET_ROUTE).apply();
+
+        JSObject ret = new JSObject();
+        ret.put("route", route != null ? route : "");
         call.resolve(ret);
     }
 }

@@ -90,7 +90,7 @@
             android:launchMode="singleInstance"
             android:taskAffinity=""
             android:theme="@style/Theme.Cadence.FloatingSheet"
-            android:windowSoftInputMode="stateVisible|adjustResize" />
+            android:windowSoftInputMode="adjustResize|stateVisible" />
 
         <activity
             android:name=".WidgetViewPickerActivity"

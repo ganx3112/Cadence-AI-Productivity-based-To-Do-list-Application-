@@ -28,6 +28,7 @@ import {
   writeLocalNotes,
 } from '../services/notesStorage';
 import {
+  extractWidgetRouteFromUrl,
   parsePendingWidgetQueues,
   serializeWidgetState,
   type WidgetNotePayload,
@@ -308,5 +309,13 @@ describe('Notes persistence, UI switcher, FAB chooser & widget queues', () => {
     expect(queues.actions[0]?.taskId).toBe('t-1');
     expect(queues.adds).toHaveLength(2);
     expect(queues.adds.map((a) => a.id)).toEqual(['widget_1', 'widget_2']);
+  });
+
+  it('extracts widget routes including consilium and notes cleanly', () => {
+    expect(extractWidgetRouteFromUrl('com.cadence.app://widget/consilium')).toBe('consilium');
+    expect(extractWidgetRouteFromUrl('com.cadence.app://widget/ai')).toBe('ai');
+    expect(extractWidgetRouteFromUrl('com.cadence.app://widget/today')).toBe('today');
+    expect(extractWidgetRouteFromUrl('com.cadence.app://widget/notes')).toBe('notes');
+    expect(extractWidgetRouteFromUrl('com.cadence.app://login-callback?code=abc')).toBeNull();
   });
 });
