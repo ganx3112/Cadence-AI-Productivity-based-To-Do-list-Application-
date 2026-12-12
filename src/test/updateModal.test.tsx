@@ -7,6 +7,8 @@ const mockHttpGet = vi.hoisted(() => vi.fn());
 const mockUpdater = vi.hoisted(() => ({
   notifyAppReady: vi.fn(),
   current: vi.fn(),
+  list: vi.fn(),
+  delete: vi.fn(),
   download: vi.fn(),
   set: vi.fn(),
   reload: vi.fn(),
@@ -47,6 +49,8 @@ describe('UpdateModal OTA flow', () => {
     mockHttpGet.mockReset();
     mockUpdater.notifyAppReady.mockResolvedValue({});
     mockUpdater.current.mockResolvedValue({ bundle: { id: 'builtin', version: 'builtin' } });
+    mockUpdater.list.mockResolvedValue({ bundles: [] });
+    mockUpdater.delete.mockResolvedValue(undefined);
     mockUpdater.download.mockResolvedValue({ id: 'bundle-2', version: '1.0.2' });
     mockUpdater.set.mockResolvedValue(undefined);
     mockUpdater.reload.mockResolvedValue(undefined);
@@ -80,6 +84,12 @@ describe('UpdateModal OTA flow', () => {
         url: OTA_BUNDLE_URL,
       },
     });
+    mockUpdater.list.mockResolvedValueOnce({
+      bundles: [
+        { id: 'builtin', version: 'builtin', downloaded: '', checksum: '', status: 'success' },
+        { id: 'stale-bundle-id', version: '1.0.2', downloaded: '', checksum: '', status: 'error' },
+      ],
+    });
 
     render(<UpdateModal />);
 
@@ -110,8 +120,9 @@ describe('UpdateModal OTA flow', () => {
     fireEvent.click(screen.getByRole('button', { name: /Update Now/i }));
 
     await waitFor(() => {
+      expect(mockUpdater.delete).toHaveBeenCalledWith({ id: 'stale-bundle-id' });
       expect(mockUpdater.download).toHaveBeenCalledWith({
-        url: OTA_BUNDLE_URL,
+        url: `${OTA_BUNDLE_URL}?v=1.0.2`,
         version: '1.0.2',
       });
       expect(mockUpdater.set).toHaveBeenCalledWith({ id: 'bundle-2', version: '1.0.2' });
@@ -171,8 +182,9 @@ describe('UpdateModal OTA flow', () => {
       expect(alert).toHaveTextContent('Failed to download bundle zip: HTTP 404');
       expect(alert).toHaveTextContent('DOWNLOAD_ERR_404');
       expect(alert).toHaveTextContent(JSON.stringify(nativeErr));
+      expect(alert).toHaveTextContent('failedVersion: 1.0.2');
       expect(alert).toHaveTextContent('timeout_or_http');
-      expect(alert).toHaveTextContent(OTA_BUNDLE_URL);
+      expect(alert).toHaveTextContent(`${OTA_BUNDLE_URL}?v=1.0.2`);
     });
     expect(mockUpdater.addListener).toHaveBeenCalledWith('downloadFailed', expect.any(Function));
   });

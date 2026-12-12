@@ -47,10 +47,15 @@ function formatFullErrorDetails(
 
   let failedDetailStr = '';
   if (downloadFailedDetail !== null && downloadFailedDetail !== undefined) {
+    const failedVersion =
+      typeof (downloadFailedDetail as { version?: unknown })?.version === 'string'
+        ? (downloadFailedDetail as { version: string }).version
+        : '';
+    const versionPart = failedVersion ? ` (failedVersion: ${failedVersion})` : '';
     try {
-      failedDetailStr = ` | downloadFailed: ${JSON.stringify(downloadFailedDetail)}`;
+      failedDetailStr = ` | downloadFailed${versionPart}: ${JSON.stringify(downloadFailedDetail)}`;
     } catch {
-      failedDetailStr = ` | downloadFailed: ${String(downloadFailedDetail)}`;
+      failedDetailStr = ` | downloadFailed${versionPart}: ${String(downloadFailedDetail)}`;
     }
   }
 
@@ -133,12 +138,35 @@ export const UpdateModal: React.FC = () => {
     setErrorMsg(null);
 
     const previousStoredVersion = localStorage.getItem(OTA_VERSION_STORAGE_KEY);
-    const downloadUrl = normalizeOtaBundleUrl(remoteData.url);
+    const baseDownloadUrl = normalizeOtaBundleUrl(remoteData.url);
+    const cacheSep = baseDownloadUrl.includes('?') ? '&' : '?';
+    const downloadUrl = `${baseDownloadUrl}${cacheSep}v=${encodeURIComponent(remoteData.version)}`;
 
     let capturedDownloadFailed: unknown = null;
     const listenerHandles: PluginListenerHandle[] = [];
 
     if (Capacitor.isNativePlatform()) {
+      // Clear any stale/failed non-active bundle matching the target version before re-downloading
+      try {
+        const [currentRes, listRes] = await Promise.all([
+          CapacitorUpdater.current().catch(() => null),
+          CapacitorUpdater.list().catch(() => ({ bundles: [] })),
+        ]);
+        const activeId = currentRes?.bundle?.id ?? '';
+        for (const b of listRes?.bundles ?? []) {
+          if (
+            b.version === remoteData.version &&
+            b.id &&
+            b.id !== 'builtin' &&
+            b.id !== activeId
+          ) {
+            await CapacitorUpdater.delete({ id: b.id }).catch(() => {});
+          }
+        }
+      } catch {
+        // Ignore cleanup errors and attempt download anyway
+      }
+
       try {
         const directHandle = await (
           CapacitorUpdater.addListener as unknown as (
