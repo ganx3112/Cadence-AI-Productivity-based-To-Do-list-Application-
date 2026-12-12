@@ -57,7 +57,7 @@ jobs:
       - name: Package OTA update bundle and version manifest
         run: |
           (cd dist && zip -r ../dist.zip . -x ".*")
-          printf '{"version":"%s","url":"https://raw.githubusercontent.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/ota-bundles/dist.zip"}\n' "$OTA_VERSION" > version.json
+          printf '{"version":"%s","url":"https://ganx3112.github.io/Cadence-AI-Productivity-based-To-Do-list-Application-/dist.zip"}\n' "$OTA_VERSION" > version.json
           cat version.json
 
       - name: Cache deterministic Android debug keystore
@@ -114,10 +114,11 @@ jobs:
           cp dist.zip "$TMP_DIR/dist.zip"
           cp version.json "$TMP_DIR/version.json"
           cd "$TMP_DIR"
+          touch .nojekyll
           git init -b ota-bundles
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add dist.zip version.json
+          git add dist.zip version.json .nojekyll
           git commit -m "Publish OTA bundle $OTA_VERSION"
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
           git push --force origin ota-bundles

@@ -4,13 +4,17 @@ import { CapacitorUpdater } from '@capgo/capacitor-updater';
 export const OTA_VERSION_STORAGE_KEY = 'cadence_ota_version';
 export const DEFAULT_APP_VERSION = '1.0.0';
 export const OTA_BUNDLE_URL =
-  'https://raw.githubusercontent.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/ota-bundles/dist.zip';
+  'https://ganx3112.github.io/Cadence-AI-Productivity-based-To-Do-list-Application-/dist.zip';
 export const OTA_MANIFEST_URL =
-  'https://raw.githubusercontent.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/ota-bundles/version.json';
+  'https://ganx3112.github.io/Cadence-AI-Productivity-based-To-Do-list-Application-/version.json';
 
 export function normalizeOtaBundleUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
-  if (!trimmed || trimmed.includes('/releases/')) {
+  if (
+    !trimmed ||
+    trimmed.includes('/releases/') ||
+    trimmed.includes('raw.githubusercontent.com')
+  ) {
     return OTA_BUNDLE_URL;
   }
   return trimmed;

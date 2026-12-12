@@ -96,6 +96,12 @@ describe('UpdateModal OTA flow', () => {
 
     expect(mockHttpGet).toHaveBeenCalledTimes(1);
     const callArg = mockHttpGet.mock.calls[0][0] as { url: string };
+    expect(OTA_MANIFEST_URL).toBe(
+      'https://ganx3112.github.io/Cadence-AI-Productivity-based-To-Do-list-Application-/version.json'
+    );
+    expect(OTA_BUNDLE_URL).toBe(
+      'https://ganx3112.github.io/Cadence-AI-Productivity-based-To-Do-list-Application-/dist.zip'
+    );
     expect(callArg.url).toMatch(
       new RegExp(`^${OTA_MANIFEST_URL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\?t=\\d+$`)
     );
