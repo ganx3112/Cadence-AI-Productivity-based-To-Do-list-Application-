@@ -326,8 +326,8 @@ export const ConsiliumView: React.FC = () => {
               <div className="mt-4 inline-flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-700 dark:text-amber-300">
                 <AlertCircle className="h-4 w-4 shrink-0" />
                 <span>
-                  Set <code className="font-mono font-semibold">VITE_GEMINI_API_KEY</code> to
-                  enable live Consilium responses.
+                  Connect Supabase and deploy the <code className="font-mono font-semibold">consilium-chat</code>{' '}
+                  Edge Function with <code className="font-mono font-semibold">GEMINI_API_KEY</code> to enable live Consilium responses.
                 </span>
               </div>
             )}

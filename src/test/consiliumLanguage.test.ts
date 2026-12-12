@@ -1,6 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const mockFunctionsInvoke = vi.hoisted(() => vi.fn());
+
+vi.mock('../services/supabase', () => ({
+  isSupabaseConfigured: true,
+  supabase: {
+    functions: {
+      invoke: mockFunctionsInvoke,
+    },
+  },
+}));
+
 import { createEmptyWorkspace } from '../data/seedData';
 import {
+  isConsiliumConfigured,
   isTanglishText,
   parseConsiliumResponse,
   sendConsiliumMessage,
@@ -141,46 +154,45 @@ describe('Consilium language detection & response parsing', () => {
     };
 
     afterEach(() => {
+      vi.clearAllMocks();
       vi.restoreAllMocks();
-      vi.unstubAllEnvs();
     });
 
-    it('uses gemini-3.8-flash by default without duplicate models/ and returns English grammar corrections', async () => {
-      vi.stubEnv('VITE_GEMINI_API_KEY', 'test-gemini-key');
-      const fetchSpy = vi.spyOn(window, 'fetch').mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            candidates: [
-              {
-                content: {
-                  parts: [
-                    {
-                      text: JSON.stringify({
-                        reply: 'Added your task with corrected spelling.',
-                        grammarCorrections: [
-                          {
-                            original: 'asignmnt',
-                            corrected: 'assignment',
-                            note: 'Spelling',
-                          },
-                        ],
-                        actions: [
-                          {
-                            type: 'create_task',
-                            summary: 'Create task: Finish assignment',
-                            payload: { title: 'Finish assignment' },
-                          },
-                        ],
-                      }),
-                    },
-                  ],
-                },
+    it('invokes consilium-chat Edge Function and returns English grammar corrections', async () => {
+      expect(isConsiliumConfigured()).toBe(true);
+      mockFunctionsInvoke.mockResolvedValueOnce({
+        data: {
+          modelUsed: 'gemini-3.8-flash',
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      reply: 'Added your task with corrected spelling.',
+                      grammarCorrections: [
+                        {
+                          original: 'asignmnt',
+                          corrected: 'assignment',
+                          note: 'Spelling',
+                        },
+                      ],
+                      actions: [
+                        {
+                          type: 'create_task',
+                          summary: 'Create task: Finish assignment',
+                          payload: { title: 'Finish assignment' },
+                        },
+                      ],
+                    }),
+                  },
+                ],
               },
-            ],
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        )
-      );
+            },
+          ],
+        },
+        error: null,
+      });
 
       const res = await sendConsiliumMessage(
         'Finish my asignmnt today',
@@ -188,59 +200,63 @@ describe('Consilium language detection & response parsing', () => {
         baseContext
       );
 
+      expect(mockFunctionsInvoke).toHaveBeenCalledTimes(1);
+      expect(mockFunctionsInvoke).toHaveBeenCalledWith(
+        'consilium-chat',
+        expect.objectContaining({
+          body: expect.objectContaining({
+            systemInstruction: expect.anything(),
+            contents: expect.any(Array),
+            generationConfig: expect.objectContaining({
+              responseMimeType: 'application/json',
+            }),
+          }),
+        })
+      );
       expect(res.modelUsed).toBe('gemini-3.8-flash');
       expect(res.grammarCorrections).toEqual([
         { original: 'asignmnt', corrected: 'assignment', note: 'Spelling', reason: 'Spelling' },
       ]);
       expect(res.actions).toHaveLength(1);
-      const calledUrl = String(fetchSpy.mock.calls[0]?.[0]);
-      expect(calledUrl).toContain('/v1beta/models/gemini-3.8-flash:generateContent');
-      expect(calledUrl).not.toContain('models/models/');
     });
 
-    it('falls back through gemini-3.8-flash -> gemini-3.6-flash -> gemini-3.5-flash-lite and preserves Tanglish input', async () => {
-      vi.stubEnv('VITE_GEMINI_API_KEY', 'test-gemini-key');
-      const fetchSpy = vi
-        .spyOn(window, 'fetch')
-        .mockResolvedValueOnce(new Response('Model unavailable', { status: 404 }))
-        .mockResolvedValueOnce(new Response('Rate limited', { status: 429 }))
-        .mockResolvedValueOnce(
-          new Response(
-            JSON.stringify({
-              candidates: [
-                {
-                  content: {
-                    parts: [
-                      {
-                        text: JSON.stringify({
-                          reply: 'Seri! Tomorrow 7:00 AM ku study reminder add panniten.',
-                          grammarCorrections: [
-                            {
-                              original: 'padikanum',
-                              corrected: 'need to study',
-                              note: 'Translation',
-                            },
-                          ],
-                          actions: [
-                            {
-                              type: 'create_task',
-                              summary: 'Create task: Nalaki morning 7 mani ku padikanum',
-                              payload: {
-                                title: 'Nalaki morning 7 mani ku padikanum',
-                                dueTime: '07:00',
-                              },
-                            },
-                          ],
-                        }),
-                      },
-                    ],
+    it('preserves Tanglish input and surfaces fallback modelUsed from consilium-chat Edge Function', async () => {
+      mockFunctionsInvoke.mockResolvedValueOnce({
+        data: {
+          modelUsed: 'gemini-3.5-flash-lite',
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      reply: 'Seri! Tomorrow 7:00 AM ku study reminder add panniten.',
+                      grammarCorrections: [
+                        {
+                          original: 'padikanum',
+                          corrected: 'need to study',
+                          note: 'Translation',
+                        },
+                      ],
+                      actions: [
+                        {
+                          type: 'create_task',
+                          summary: 'Create task: Nalaki morning 7 mani ku padikanum',
+                          payload: {
+                            title: 'Nalaki morning 7 mani ku padikanum',
+                            dueTime: '07:00',
+                          },
+                        },
+                      ],
+                    }),
                   },
-                },
-              ],
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          )
-        );
+                ],
+              },
+            },
+          ],
+        },
+        error: null,
+      });
 
       const res = await sendConsiliumMessage(
         'nalaki morning 7 mani ku padikanum',
@@ -248,14 +264,24 @@ describe('Consilium language detection & response parsing', () => {
         baseContext
       );
 
-      expect(fetchSpy).toHaveBeenCalledTimes(3);
-      expect(String(fetchSpy.mock.calls[0]?.[0])).toContain('/v1beta/models/gemini-3.8-flash:generateContent');
-      expect(String(fetchSpy.mock.calls[1]?.[0])).toContain('/v1beta/models/gemini-3.6-flash:generateContent');
-      expect(String(fetchSpy.mock.calls[2]?.[0])).toContain('/v1beta/models/gemini-3.5-flash-lite:generateContent');
+      expect(mockFunctionsInvoke).toHaveBeenCalledTimes(1);
       expect(res.modelUsed).toBe('gemini-3.5-flash-lite');
       expect(res.grammarCorrections).toEqual([]);
       expect(res.actions).toHaveLength(1);
       expect(res.actions[0].payload.title).toBe('Nalaki morning 7 mani ku padikanum');
+    });
+
+    it('throws clear error message when Edge Function returns error JSON', async () => {
+      mockFunctionsInvoke.mockResolvedValueOnce({
+        data: {
+          error: 'GEMINI_API_KEY is not configured in Supabase Edge Function secrets.',
+        },
+        error: new Error('Edge Function returned a non-2xx status code'),
+      });
+
+      await expect(
+        sendConsiliumMessage('Hello', [], baseContext)
+      ).rejects.toThrow('GEMINI_API_KEY is not configured in Supabase Edge Function secrets.');
     });
   });
 });

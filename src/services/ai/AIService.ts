@@ -9,6 +9,7 @@ import type {
   TaskSuggestions,
 } from '../../types/ai';
 import type { Project, Task, TimeBlock, UserPreferences } from '../../types/domain';
+import { isSupabaseConfigured, supabase } from '../supabase';
 import { GeminiAIProvider } from './GeminiAIProvider';
 import { HeuristicAIProvider } from './HeuristicAIProvider';
 import type { ChatResponsePayload, IAIProvider, WorkspaceAIContext } from './IAIProvider';
@@ -17,7 +18,7 @@ import { OllamaAIProvider } from './OllamaAIProvider';
 const AI_SETTINGS_KEY = 'cadence_ai_settings';
 
 export function isGeminiConfigured(): boolean {
-  return Boolean((import.meta.env.VITE_GEMINI_API_KEY ?? '').trim());
+  return Boolean(isSupabaseConfigured && supabase);
 }
 
 export function getDefaultAISettings(): AISettings {
@@ -86,7 +87,7 @@ export class AIService {
         providerUsed: 'heuristic',
         fallbackReason:
           settings.preferredProvider === 'gemini' && !isGeminiConfigured()
-            ? 'Gemini API key is not configured in environment — using Offline Heuristic Engine'
+            ? 'Supabase cloud backend is not configured — using Offline Heuristic Engine'
             : undefined,
         latencyMs: Math.round(performance.now() - start),
       };

@@ -1,4 +1,25 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const mockSupabaseState = vi.hoisted(() => ({
+  configured: true,
+  invoke: vi.fn(),
+}));
+
+vi.mock('../services/supabase', () => ({
+  get isSupabaseConfigured() {
+    return mockSupabaseState.configured;
+  },
+  get supabase() {
+    return mockSupabaseState.configured
+      ? {
+          functions: {
+            invoke: mockSupabaseState.invoke,
+          },
+        }
+      : null;
+  },
+}));
+
 import { createSeedWorkspace } from '../data/seedData';
 import { AIService, loadAISettings } from '../services/ai/AIService';
 import type { AISettings } from '../types/ai';
@@ -112,8 +133,7 @@ describe('AIService across all 3 providers + fallback', () => {
     expect(fallbackRes.data.length).toBeGreaterThanOrEqual(3);
   });
 
-  it('uses Gemini when API key valid and falls back to Heuristic on HTTP 429 rate limit', async () => {
-    vi.stubEnv('VITE_GEMINI_API_KEY', 'test-key-123');
+  it('uses Gemini via consilium-chat Edge Function and falls back to Heuristic on HTTP 429 rate limit', async () => {
     const settings: AISettings = {
       preferredProvider: 'gemini',
       ollamaUrl: 'http://localhost:11434',
@@ -122,9 +142,11 @@ describe('AIService across all 3 providers + fallback', () => {
       autoSuggestOnNewTask: true,
     };
 
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
+    mockSupabaseState.configured = true;
+    mockSupabaseState.invoke.mockReset();
+    mockSupabaseState.invoke
+      .mockResolvedValueOnce({
+        data: {
           candidates: [
             {
               content: {
@@ -132,23 +154,31 @@ describe('AIService across all 3 providers + fallback', () => {
               },
             },
           ],
-        }),
-        { status: 200 }
-      )
-    );
+        },
+        error: null,
+      })
+      .mockResolvedValueOnce({
+        data: { error: 'Gemini rate limit reached (HTTP 429).' },
+        error: new Error('Edge HTTP 429'),
+      });
 
     const okRes = await ai.breakDownTask(seed.tasks[0], settings);
     expect(okRes.providerUsed).toBe('gemini');
     expect(okRes.data).toEqual(['G1', 'G2', 'G3']);
+    expect(mockSupabaseState.invoke).toHaveBeenCalledWith(
+      'consilium-chat',
+      expect.objectContaining({
+        body: expect.objectContaining({ model: 'gemini-3.8-flash' }),
+      })
+    );
 
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('Quota exceeded', { status: 429 }));
     const rateLimitRes = await ai.breakDownTask(seed.tasks[0], settings);
     expect(rateLimitRes.providerUsed).toBe('heuristic');
     expect(rateLimitRes.fallbackReason).toContain('rate limit');
   });
 
-  it('falls back to Heuristic when VITE_GEMINI_API_KEY is unset and ignores legacy localStorage keys', async () => {
-    vi.stubEnv('VITE_GEMINI_API_KEY', '');
+  it('falls back to Heuristic when Supabase backend is unavailable and ignores legacy localStorage keys', async () => {
+    mockSupabaseState.configured = false;
     localStorage.setItem(
       'cadence_ai_settings',
       JSON.stringify({ preferredProvider: 'gemini', geminiApiKey: 'leaked-legacy-key' })
@@ -160,6 +190,6 @@ describe('AIService across all 3 providers + fallback', () => {
 
     const res = await ai.breakDownTask(seed.tasks[0], loaded);
     expect(res.providerUsed).toBe('heuristic');
-    expect(res.fallbackReason).toContain('not configured in environment');
+    expect(res.fallbackReason).toContain('not configured');
   });
 });

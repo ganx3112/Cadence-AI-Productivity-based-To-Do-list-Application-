@@ -5,7 +5,7 @@ import type {
   UserPreferences,
 } from '../../types/domain';
 import { createId } from '../../utils/cn';
-import { resilientFetch } from '../resilientFetch';
+import { isSupabaseConfigured, supabase } from '../supabase';
 
 export type ConsiliumActionType =
   | 'create_task'
@@ -64,12 +64,8 @@ export const GEMINI_MODELS = [
 ] as const;
 const MAX_HISTORY_MESSAGES = 16;
 
-function getGeminiApiKey(): string {
-  return (import.meta.env.VITE_GEMINI_API_KEY ?? '').trim();
-}
-
 export function isConsiliumConfigured(): boolean {
-  return Boolean(getGeminiApiKey());
+  return Boolean(isSupabaseConfigured && supabase);
 }
 
 function buildLiveWorkspaceContext(ctx: ConsiliumContext): string {
@@ -361,70 +357,51 @@ export function parseConsiliumResponse(
   return { reply, actions, grammarCorrections };
 }
 
-async function callGeminiModel(
-  model: string,
-  apiKey: string,
-  systemPrompt: string,
-  contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>
+interface EdgeFunctionInvokeError {
+  message?: string;
+  context?: Response;
+}
+
+async function extractEdgeErrorMessage(
+  error: unknown,
+  data: unknown
 ): Promise<string> {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 30000);
-
-  try {
-    const cleanModel = model.trim().replace(/^models\//i, '');
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      cleanModel
-    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-    const res = await resilientFetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: systemPrompt }],
-        },
-        contents,
-        generationConfig: {
-          temperature: 0.4,
-          responseMimeType: 'application/json',
-        },
-      }),
-    });
-
-    if (res.status === 429) {
-      throw new Error('Gemini rate limit reached (HTTP 429). Please wait a moment and retry.');
-    }
-    if (!res.ok) {
-      const errBody = await res.text().catch(() => '');
-      throw new Error(`Gemini HTTP ${res.status}: ${errBody.slice(0, 180)}`);
-    }
-
-    const data = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!text) {
-      throw new Error(`Empty response from ${model}`);
-    }
-    return text;
-  } finally {
-    window.clearTimeout(timer);
+  if (
+    data &&
+    typeof data === 'object' &&
+    'error' in data &&
+    typeof (data as { error?: unknown }).error === 'string'
+  ) {
+    const msg = (data as { error: string }).error.trim();
+    if (msg) return msg;
   }
+
+  const errObj = error as EdgeFunctionInvokeError | null;
+  if (errObj?.context && typeof errObj.context.json === 'function') {
+    try {
+      const errBody = (await errObj.context.clone().json()) as { error?: string };
+      if (errBody?.error) return errBody.error;
+    } catch {
+      // ignore non-JSON error context
+    }
+  }
+  if (errObj?.message) return errObj.message;
+  if (error instanceof Error && error.message) return error.message;
+  return 'Unable to reach Consilium Edge Function.';
 }
 
 /**
- * Sends a multi-turn conversation message to Gemini with full live Cadence workspace context.
+ * Sends a multi-turn conversation message through the Supabase Edge Function `consilium-chat`
+ * with full live Cadence workspace context.
  */
 export async function sendConsiliumMessage(
   message: string,
   history: ConsiliumMessage[],
   context: ConsiliumContext
 ): Promise<ConsiliumResponse> {
-  const apiKey = getGeminiApiKey();
-  if (!apiKey) {
+  if (!isSupabaseConfigured || !supabase) {
     throw new Error(
-      'VITE_GEMINI_API_KEY is missing. Add it to your environment to use Consilium.'
+      'Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to use Consilium.'
     );
   }
 
@@ -441,22 +418,40 @@ export async function sendConsiliumMessage(
     { role: 'user' as const, parts: [{ text: message }] },
   ];
 
-  let lastError: unknown = null;
-  for (const model of GEMINI_MODELS) {
-    try {
-      const rawText = await callGeminiModel(model, apiKey, systemPrompt, contents);
-      const parsed = parseConsiliumResponse(rawText, message);
-      return {
-        ...parsed,
-        modelUsed: model,
-        latencyMs: Math.round(performance.now() - start),
-      };
-    } catch (err) {
-      lastError = err;
-    }
+  const { data, error } = await supabase.functions.invoke('consilium-chat', {
+    body: {
+      systemInstruction: {
+        parts: [{ text: systemPrompt }],
+      },
+      contents,
+      generationConfig: {
+        temperature: 0.4,
+        responseMimeType: 'application/json',
+      },
+    },
+  });
+
+  if (error || (data && typeof data === 'object' && 'error' in data && (data as { error?: unknown }).error)) {
+    throw new Error(await extractEdgeErrorMessage(error, data));
   }
 
-  throw lastError instanceof Error
-    ? lastError
-    : new Error('Unable to reach Consilium AI right now.');
+  const payload = (data ?? {}) as {
+    modelUsed?: string;
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+
+  const rawText = payload.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!rawText) {
+    throw new Error('Empty response from consilium-chat Edge Function.');
+  }
+
+  const parsed = parseConsiliumResponse(rawText, message);
+  return {
+    ...parsed,
+    modelUsed:
+      typeof payload.modelUsed === 'string' && payload.modelUsed.trim()
+        ? payload.modelUsed.trim()
+        : GEMINI_MODELS[0],
+    latencyMs: Math.round(performance.now() - start),
+  };
 }

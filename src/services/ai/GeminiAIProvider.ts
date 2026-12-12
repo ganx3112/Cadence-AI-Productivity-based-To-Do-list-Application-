@@ -8,6 +8,7 @@ import type {
 } from '../../types/ai';
 import type { Project, Task, TimeBlock, UserPreferences } from '../../types/domain';
 import { createId } from '../../utils/cn';
+import { isSupabaseConfigured, supabase } from '../supabase';
 import type { ChatResponsePayload, IAIProvider, WorkspaceAIContext } from './IAIProvider';
 import { buildContextSummary, JSON_INSTRUCTION } from './prompts';
 
@@ -26,57 +27,42 @@ export class GeminiAIProvider implements IAIProvider {
 
   constructor(private model = 'gemini-3.8-flash') {}
 
-  private getApiKey(): string {
-    return (import.meta.env.VITE_GEMINI_API_KEY ?? '').trim();
-  }
-
-  private async generateJson<T>(systemPrompt: string, userPrompt: string, timeoutMs = 20000): Promise<T> {
-    const apiKey = this.getApiKey();
-    if (!apiKey) {
-      throw new Error('Gemini API key is not configured.');
+  private async generateJson<T>(systemPrompt: string, userPrompt: string): Promise<T> {
+    if (!isSupabaseConfigured || !supabase) {
+      throw new Error('Supabase is not configured for Gemini Edge Function calls.');
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const cleanModel = this.model.trim().replace(/^models\//i, '');
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-        cleanModel
-      )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const cleanModel = this.model.trim().replace(/^models\//i, '');
+    const { data, error } = await supabase.functions.invoke('consilium-chat', {
+      body: {
+        model: cleanModel,
+        systemInstruction: {
+          parts: [{ text: `${systemPrompt}\n${JSON_INSTRUCTION}` }],
+        },
+        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+        generationConfig: {
+          temperature: 0.2,
+          responseMimeType: 'application/json',
+        },
+      },
+    });
 
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: `${systemPrompt}\n${JSON_INSTRUCTION}` }],
-          },
-          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-          generationConfig: {
-            temperature: 0.2,
-            responseMimeType: 'application/json',
-          },
-        }),
-      });
-
-      if (res.status === 429) {
-        throw new Error('Gemini free-tier rate limit reached (HTTP 429).');
-      }
-      if (!res.ok) {
-        const errBody = await res.text();
-        throw new Error(`Gemini HTTP ${res.status}: ${errBody.slice(0, 180)}`);
-      }
-
-      const data = (await res.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      };
-      const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!text) throw new Error('Empty response from Gemini');
-      return extractJson<T>(text);
-    } finally {
-      clearTimeout(timer);
+    if (error || (data && typeof data === 'object' && 'error' in data && (data as { error?: unknown }).error)) {
+      const errMsg =
+        data && typeof data === 'object' && 'error' in data && typeof (data as { error?: unknown }).error === 'string'
+          ? (data as { error: string }).error
+          : error instanceof Error
+            ? error.message
+            : 'Gemini Edge Function request failed.';
+      throw new Error(errMsg);
     }
+
+    const payload = data as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const text = payload?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!text) throw new Error('Empty response from Gemini');
+    return extractJson<T>(text);
   }
 
   async parseNaturalLanguage(input: string, projects: Project[]): Promise<ParsedTaskFields> {
