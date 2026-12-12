@@ -9,6 +9,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(AppIconPlugin.class);
+        registerPlugin(CadenceWidgetBridgePlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
     }

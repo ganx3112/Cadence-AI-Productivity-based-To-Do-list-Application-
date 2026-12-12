@@ -1,0 +1,150 @@
+import { Capacitor, registerPlugin } from '@capacitor/core';
+import type { ColorThemeId } from '../types/domain';
+import type { WorkspaceSnapshot } from '../types/storage';
+import { addDays, toLocalDateKey } from '../utils/dates';
+
+export interface WidgetTaskPayload {
+  id: string;
+  title: string;
+  dueDate: string;
+  dueTime: string;
+  priority: number;
+  projectName: string;
+}
+
+export interface WidgetStatePayload {
+  tasksJson: string;
+  completedToday: number;
+  totalToday: number;
+  dailyGoal: number;
+  weeklyDone: number;
+  weeklyGoal: number;
+  streakScore: number;
+  accentColor: string;
+}
+
+interface CadenceWidgetBridgePlugin {
+  updateWidgetState(options: WidgetStatePayload): Promise<{ updated: boolean }>;
+}
+
+const CadenceWidgetBridge = registerPlugin<CadenceWidgetBridgePlugin>('CadenceWidgetBridge');
+
+const THEME_ACCENT_HEX: Record<ColorThemeId, string> = {
+  indigo: '#6366f1',
+  sage: '#10b981',
+  terracotta: '#ea580c',
+  ocean: '#0ea5e9',
+  rose: '#f43f5e',
+  amber: '#f59e0b',
+  custom: '#6366f1',
+};
+
+function resolveAccentColor(snapshot: WorkspaceSnapshot): string {
+  const { colorTheme, customAccent } = snapshot.preferences;
+  if (colorTheme === 'custom' && customAccent?.trim()) {
+    return customAccent.trim();
+  }
+  return THEME_ACCENT_HEX[colorTheme] ?? '#6366f1';
+}
+
+function getCompletionDateKey(completedAt: string | null): string | null {
+  if (!completedAt) return null;
+  const d = new Date(completedAt);
+  if (Number.isNaN(d.getTime())) return null;
+  return toLocalDateKey(d);
+}
+
+/**
+ * Serializes the active WorkspaceSnapshot into compact data for native Android home screen widgets.
+ */
+export function serializeWidgetState(snapshot: WorkspaceSnapshot): WidgetStatePayload {
+  const todayKey = toLocalDateKey();
+  const weekStartKey = addDays(todayKey, -6);
+  const projectNameById = new Map(snapshot.projects.map((p) => [p.id, p.name]));
+
+  const completedDates = new Set<string>();
+  let completedToday = 0;
+  let weeklyDone = 0;
+
+  for (const task of snapshot.tasks) {
+    if (task.status !== 'done') continue;
+    const compKey = getCompletionDateKey(task.completedAt) ?? getCompletionDateKey(task.updatedAt);
+    if (!compKey) continue;
+    completedDates.add(compKey);
+    if (compKey === todayKey) completedToday += 1;
+    if (compKey >= weekStartKey && compKey <= todayKey) weeklyDone += 1;
+  }
+
+  for (const habit of snapshot.habits) {
+    for (const [dateKey, done] of Object.entries(habit.completions)) {
+      if (done) completedDates.add(dateKey);
+    }
+  }
+
+  let streakScore = 0;
+  for (let offset = 0; offset < 365; offset += 1) {
+    const key = addDays(todayKey, -offset);
+    if (completedDates.has(key)) {
+      streakScore += 1;
+    } else if (offset === 0) {
+      // Allow active streak from yesterday if user hasn't completed anything yet today
+      continue;
+    } else {
+      break;
+    }
+  }
+
+  const openTasks = snapshot.tasks.filter((t) => t.status !== 'done');
+  const openTodayCount = openTasks.filter((t) => t.dueDate && t.dueDate <= todayKey).length;
+  const totalToday = openTodayCount + completedToday;
+
+  const sortedOpenTasks = [...openTasks].sort((a, b) => {
+    const aDue = a.dueDate ?? '9999-12-31';
+    const bDue = b.dueDate ?? '9999-12-31';
+    const aIsTodayOrOverdue = aDue <= todayKey ? 0 : 1;
+    const bIsTodayOrOverdue = bDue <= todayKey ? 0 : 1;
+    if (aIsTodayOrOverdue !== bIsTodayOrOverdue) return aIsTodayOrOverdue - bIsTodayOrOverdue;
+    if (aDue !== bDue) return aDue.localeCompare(bDue);
+    if (a.priority !== b.priority) return a.priority - b.priority;
+    return a.order - b.order;
+  });
+
+  const widgetTasks: WidgetTaskPayload[] = sortedOpenTasks.slice(0, 25).map((task) => ({
+    id: task.id,
+    title: task.title,
+    dueDate: task.dueDate ?? '',
+    dueTime: task.dueTime ?? '',
+    priority: task.priority,
+    projectName:
+      task.projectId === 'inbox'
+        ? 'Inbox'
+        : projectNameById.get(task.projectId) ?? 'Inbox',
+  }));
+
+  const dailyGoal = Math.max(1, snapshot.preferences.dailyTaskGoal || 5);
+  const weeklyGoal = dailyGoal * 7;
+
+  return {
+    tasksJson: JSON.stringify(widgetTasks),
+    completedToday,
+    totalToday,
+    dailyGoal,
+    weeklyDone,
+    weeklyGoal,
+    streakScore,
+    accentColor: resolveAccentColor(snapshot),
+  };
+}
+
+/**
+ * Pushes updated workspace metrics & task list to native Android home screen widgets.
+ */
+export async function syncAndroidWidgets(snapshot: WorkspaceSnapshot): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    const payload = serializeWidgetState(snapshot);
+    await CadenceWidgetBridge.updateWidgetState(payload);
+  } catch {
+    // ignore widget bridge errors when plugin is unavailable
+  }
+}

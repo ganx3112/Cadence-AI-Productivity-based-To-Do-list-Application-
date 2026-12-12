@@ -14,8 +14,8 @@ import {
   X,
 } from 'lucide-react';
 import { AIAssistantDrawer } from './components/ai/AIAssistantDrawer';
-import { AICoachView } from './components/ai/AICoachView';
 import { BrainDumpModal } from './components/ai/BrainDumpModal';
+import { ConsiliumView } from './components/ai/ConsiliumView';
 import { SmartRescheduleModal } from './components/ai/SmartRescheduleModal';
 import { AuthPage } from './components/auth/AuthPage';
 import { NotificationPermissionModal } from './components/common/NotificationPermissionModal';
@@ -64,6 +64,8 @@ const AppShell: React.FC = () => {
     isCloudEnabled,
     activeNav,
     setActiveNav,
+    taskCreatorOpen,
+    setTaskCreatorOpen,
     searchQuery,
     setSearchQuery,
     undo,
@@ -72,7 +74,6 @@ const AppShell: React.FC = () => {
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchExpanded, setSearchExpanded] = useState(false);
-  const [taskCreatorOpen, setTaskCreatorOpen] = useState(false);
   const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
   const [rescheduleOpen, setRescheduleOpen] = useState(false);
   const [brainDumpOpen, setBrainDumpOpen] = useState(false);
@@ -153,7 +154,7 @@ const AppShell: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [redo, setActiveNav, undo]);
+  }, [redo, setActiveNav, setTaskCreatorOpen, undo]);
 
   const bgClass = `bg-pattern-${snapshot.preferences.backgroundStyle}`;
 
@@ -165,7 +166,7 @@ const AppShell: React.FC = () => {
       case 'calendar':
         return 'Calendar';
       case 'ai':
-        return 'AI Coach';
+        return 'Consilium';
       case 'habits':
         return 'Habits';
       case 'focus':
@@ -246,7 +247,7 @@ const AppShell: React.FC = () => {
           </Suspense>
         );
       case 'ai':
-        return <AICoachView onOpenReschedule={() => setRescheduleOpen(true)} />;
+        return <ConsiliumView />;
       case 'habits':
         return <HabitsView />;
       case 'goals':
@@ -413,7 +414,7 @@ const AppShell: React.FC = () => {
             [
               { kind: 'inbox', label: 'Inbox', icon: Inbox },
               { kind: 'calendar', label: 'Calendar', icon: Calendar },
-              { kind: 'ai', label: 'AI', icon: Bot },
+              { kind: 'ai', label: 'Consilium', icon: Bot },
               { kind: 'habits', label: 'Habits', icon: Flame },
               { kind: 'focus', label: 'Focus', icon: Timer },
             ] as const
@@ -428,7 +429,7 @@ const AppShell: React.FC = () => {
                 type="button"
                 onClick={() => setActiveNav({ kind: tab.kind })}
                 aria-label={tab.label}
-                className={`flex flex-col items-center gap-0.5 px-3 py-1 text-xs transition ${
+                className={`flex flex-col items-center gap-0.5 px-2 py-1 text-xs transition ${
                   active
                     ? 'font-semibold text-[var(--accent)]'
                     : 'font-medium text-[var(--text-muted)]'

@@ -152,7 +152,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) =
         <div className="space-y-0.5">
           {navBtn(isCurrent({ kind: 'inbox' }), 'Inbox', <Inbox className="h-4 w-4 text-sky-500" />, () => go({ kind: 'inbox' }), counts.inbox)}
           {navBtn(isCurrent({ kind: 'calendar' }), 'Calendar', <Calendar className="h-4 w-4 text-emerald-500" />, () => go({ kind: 'calendar' }))}
-          {navBtn(isCurrent({ kind: 'ai' }), 'AI Coach', <Bot className="h-4 w-4 text-[var(--accent)]" />, () => go({ kind: 'ai' }))}
+          {navBtn(isCurrent({ kind: 'ai' }), 'Consilium', <Bot className="h-4 w-4 text-[var(--accent)]" />, () => go({ kind: 'ai' }))}
           {navBtn(isCurrent({ kind: 'habits' }), 'Habits', <Flame className="h-4 w-4 text-orange-500" />, () => go({ kind: 'habits' }))}
           {navBtn(isCurrent({ kind: 'focus' }), 'Focus', <Timer className="h-4 w-4 text-purple-500" />, () => go({ kind: 'focus' }))}
         </div>

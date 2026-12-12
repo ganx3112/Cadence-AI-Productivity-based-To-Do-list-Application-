@@ -24,12 +24,15 @@ import {
   type ThemePreferences,
 } from '../context/ThemeContext';
 import {
-  createGoogleCalendarEvent,
+  clearGoogleCalendarEventMap,
   fetchGoogleCalendarEvents,
   getStoredGoogleCalendarToken,
+  GOOGLE_CALENDAR_EVENT_MAP_KEY,
   GOOGLE_PROVIDER_TOKEN_KEY,
   saveGoogleCalendarToken,
+  upsertGoogleCalendarEventForTask,
 } from '../services/googleCalendar';
+import { syncAndroidWidgets } from '../services/widgetBridge';
 import {
   ensureNativeNotificationChannel,
   getNativeNotificationPermissionState,
@@ -86,6 +89,7 @@ interface AppContextValue {
   activeNav: ActiveNavView;
   selectedTaskId: string | null;
   selectedTaskIds: string[];
+  taskCreatorOpen: boolean;
   searchQuery: string;
   toasts: ToastMessage[];
   notificationPromptOpen: boolean;
@@ -99,6 +103,7 @@ interface AppContextValue {
 
   setActiveNav: (view: ActiveNavView) => void;
   setSelectedTaskId: (id: string | null) => void;
+  setTaskCreatorOpen: (open: boolean) => void;
   setSearchQuery: (q: string) => void;
   setNotificationPromptOpen: (open: boolean) => void;
   toggleTaskSelection: (id: string) => void;
@@ -243,6 +248,7 @@ function createWorkspacePreservingTheme(): WorkspaceSnapshot {
 
 function clearAuthStoragePreservingTheme(userId?: string | null): void {
   saveGoogleCalendarToken(null);
+  clearGoogleCalendarEventMap();
   clearWorkspaceCache(userId);
   try {
     const keysToRemove: string[] = [];
@@ -259,6 +265,7 @@ function clearAuthStoragePreservingTheme(userId?: string | null): void {
       }
       if (
         key === GOOGLE_PROVIDER_TOKEN_KEY ||
+        key === GOOGLE_CALENDAR_EVENT_MAP_KEY ||
         key.startsWith(PROFILE_CACHE_PREFIX) ||
         key.startsWith('sb-') ||
         key.includes('supabase.auth') ||
@@ -342,6 +349,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activeNav, setActiveNavState] = useState<ActiveNavView>(() => parseNavFromHash());
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
+  const [taskCreatorOpen, setTaskCreatorOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [notificationPromptOpen, setNotificationPromptOpen] = useState(false);
@@ -648,7 +656,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     void bootRepository();
   }, [bootRepository]);
 
-  // Keep user-scoped cadence_cache_v2_${userId} fresh whenever active workspace snapshot updates
+  // Keep user-scoped cadence_cache_v2_${userId} fresh and sync native Android widgets whenever snapshot updates
   useEffect(() => {
     if (!repo) return;
     if (isSupabaseConfigured && !authUser?.id) return;
@@ -658,6 +666,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       updatedAt: Date.now(),
       snapshot,
     });
+    void syncAndroidWidgets(snapshot);
   }, [authUser, repo, snapshot]);
 
   useEffect(() => {
@@ -678,6 +687,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setAuthUser(null);
         setPasswordRecoveryMode(false);
         saveGoogleCalendarToken(null);
+        clearGoogleCalendarEventMap();
         setGoogleCalendarToken(null);
         setGoogleEvents([]);
         setGoogleCalendarUnauthorized(false);
@@ -839,6 +849,51 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       void listenerPromise.then((handle) => handle.remove());
     };
   }, [bootRepository, pushToast, setActiveNav]);
+
+  // Handle native Android widget deep links (com.cadence.app://widget/...)
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let cancelled = false;
+
+    const handleWidgetDeepLink = (url: string) => {
+      if (cancelled || !url.startsWith('com.cadence.app://widget')) return;
+      try {
+        const parsed = new URL(url);
+        const route = parsed.pathname.replace(/^\/+/, '');
+        if (route === 'today' || route === 'inbox' || route === '') {
+          setActiveNav({ kind: 'inbox' });
+        } else if (route === 'ai') {
+          setActiveNav({ kind: 'ai' });
+        } else if (route === 'add') {
+          setActiveNav({ kind: 'inbox' });
+          setTaskCreatorOpen(true);
+        } else if (route.startsWith('task/')) {
+          const taskId = decodeURIComponent(route.slice(5));
+          if (taskId) {
+            setActiveNav({ kind: 'inbox' });
+            setSelectedTaskId(taskId);
+          }
+        }
+      } catch {
+        // ignore malformed deep link URL
+      }
+    };
+
+    void CapacitorApp.getLaunchUrl().then((res) => {
+      if (res?.url && !cancelled) {
+        handleWidgetDeepLink(res.url);
+      }
+    });
+
+    const listenerPromise = CapacitorApp.addListener('appUrlOpen', ({ url }) => {
+      handleWidgetDeepLink(url);
+    });
+
+    return () => {
+      cancelled = true;
+      void listenerPromise.then((handle) => handle.remove());
+    };
+  }, [setActiveNav]);
 
   // Enforce #/login redirect for unauthenticated users when Supabase cloud auth is active
   useEffect(() => {
@@ -1159,6 +1214,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const disconnectGoogleCalendar = useCallback(() => {
     saveGoogleCalendarToken(null);
+    clearGoogleCalendarEventMap();
     setGoogleCalendarToken(null);
     setGoogleEvents([]);
     setGoogleCalendarUnauthorized(false);
@@ -1238,21 +1294,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         task.dueDate &&
         task.dueTime
       ) {
-        void createGoogleCalendarEvent(googleCalendarToken, task).then((res) => {
-          if (res.unauthorized) {
-            saveGoogleCalendarToken(null);
-            setGoogleCalendarToken(null);
-            setGoogleCalendarUnauthorized(true);
-            setGoogleCalendarForbidden(false);
-            setGoogleCalendarError(res.error ?? 'Session expired. Please reconnect.');
-          } else if (res.forbidden) {
-            setGoogleCalendarUnauthorized(false);
-            setGoogleCalendarForbidden(true);
-            setGoogleCalendarError(
-              res.error ?? 'Google Calendar API needs to be enabled in Google Cloud Console.'
-            );
-          } else if (res.ok) void refreshGoogleCalendar();
-        });
+        const calToken = googleCalendarToken;
+        void (async () => {
+          try {
+            const res = await upsertGoogleCalendarEventForTask(calToken, task);
+            if (res.unauthorized) {
+              saveGoogleCalendarToken(null);
+              setGoogleCalendarToken(null);
+              setGoogleCalendarUnauthorized(true);
+              setGoogleCalendarForbidden(false);
+              setGoogleCalendarError(res.error ?? 'Session expired. Please reconnect.');
+            } else if (res.forbidden) {
+              setGoogleCalendarUnauthorized(false);
+              setGoogleCalendarForbidden(true);
+              setGoogleCalendarError(
+                res.error ?? 'Google Calendar API needs to be enabled in Google Cloud Console.'
+              );
+            } else if (res.ok) {
+              await refreshGoogleCalendar();
+            }
+          } catch {
+            // Isolated from Supabase task save
+          }
+        })();
       }
       return task;
     },
@@ -1297,25 +1361,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (
         snapshotRef.current.preferences.googleCalendarSyncEnabled &&
         googleCalendarToken &&
-        (patch.dueDate !== undefined || patch.dueTime !== undefined) &&
+        (patch.title !== undefined ||
+          patch.description !== undefined ||
+          patch.estimatedMinutes !== undefined ||
+          patch.dueDate !== undefined ||
+          patch.dueTime !== undefined) &&
         updated.dueDate &&
         updated.dueTime
       ) {
-        void createGoogleCalendarEvent(googleCalendarToken, updated).then((res) => {
-          if (res.unauthorized) {
-            saveGoogleCalendarToken(null);
-            setGoogleCalendarToken(null);
-            setGoogleCalendarUnauthorized(true);
-            setGoogleCalendarForbidden(false);
-            setGoogleCalendarError(res.error ?? 'Session expired. Please reconnect.');
-          } else if (res.forbidden) {
-            setGoogleCalendarUnauthorized(false);
-            setGoogleCalendarForbidden(true);
-            setGoogleCalendarError(
-              res.error ?? 'Google Calendar API needs to be enabled in Google Cloud Console.'
-            );
-          } else if (res.ok) void refreshGoogleCalendar();
-        });
+        const calToken = googleCalendarToken;
+        void (async () => {
+          try {
+            const res = await upsertGoogleCalendarEventForTask(calToken, updated);
+            if (res.unauthorized) {
+              saveGoogleCalendarToken(null);
+              setGoogleCalendarToken(null);
+              setGoogleCalendarUnauthorized(true);
+              setGoogleCalendarForbidden(false);
+              setGoogleCalendarError(res.error ?? 'Session expired. Please reconnect.');
+            } else if (res.forbidden) {
+              setGoogleCalendarUnauthorized(false);
+              setGoogleCalendarForbidden(true);
+              setGoogleCalendarError(
+                res.error ?? 'Google Calendar API needs to be enabled in Google Cloud Console.'
+              );
+            } else if (res.ok) {
+              await refreshGoogleCalendar();
+            }
+          } catch {
+            // Isolated from Supabase task update
+          }
+        })();
       }
     },
     [googleCalendarToken, pushToast, recordHistory, refreshGoogleCalendar, resolveActiveRepo]
@@ -2003,6 +2079,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       activeNav,
       selectedTaskId,
       selectedTaskIds,
+      taskCreatorOpen,
       searchQuery,
       toasts,
       notificationPromptOpen,
@@ -2016,6 +2093,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       setActiveNav,
       setSelectedTaskId,
+      setTaskCreatorOpen,
       setSearchQuery,
       setNotificationPromptOpen,
       toggleTaskSelection,
@@ -2094,6 +2172,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       activeNav,
       selectedTaskId,
       selectedTaskIds,
+      taskCreatorOpen,
       searchQuery,
       toasts,
       notificationPromptOpen,

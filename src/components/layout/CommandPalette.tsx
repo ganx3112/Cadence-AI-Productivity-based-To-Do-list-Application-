@@ -78,7 +78,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
       {
         id: 'nav-ai',
-        label: 'Go to AI Coach',
+        label: 'Go to Consilium',
         group: 'Navigation',
         icon: <Bot className="h-4 w-4 text-[var(--accent)]" />,
         run: () => setActiveNav({ kind: 'ai' }),

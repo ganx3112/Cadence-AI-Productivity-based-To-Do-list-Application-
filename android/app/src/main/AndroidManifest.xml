@@ -22,6 +22,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="com.cadence.app" android:host="login-callback" />
+                <data android:scheme="com.cadence.app" android:host="widget" />
             </intent-filter>
 
         </activity>
@@ -81,6 +82,71 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+
+        <service
+            android:name=".TaskListWidgetService"
+            android:permission="android.permission.BIND_REMOTEVIEWS"
+            android:exported="false" />
+
+        <receiver
+            android:name=".QuickActionsWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_quick_actions_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_quick_actions_info" />
+        </receiver>
+
+        <receiver
+            android:name=".ProductivityWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_productivity_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_productivity_info" />
+        </receiver>
+
+        <receiver
+            android:name=".TaskListWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_task_list_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_task_list_info" />
+        </receiver>
+
+        <receiver
+            android:name=".ConsiliumWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_consilium_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_consilium_info" />
+        </receiver>
+
+        <receiver
+            android:name=".AddTaskWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_add_task_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_add_task_info" />
+        </receiver>
 
         <provider
             android:name="androidx.core.content.FileProvider"
