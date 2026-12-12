@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import type { PluginListenerHandle } from '@capacitor/core';
 import { Capacitor } from '@capacitor/core';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 import { AlertCircle, Download, Loader2, RefreshCw } from 'lucide-react';
@@ -14,6 +15,47 @@ import {
 import { Modal } from './Modal';
 
 export { OTA_MANIFEST_URL, OTA_VERSION_STORAGE_KEY };
+
+function formatFullErrorDetails(
+  err: unknown,
+  downloadFailedDetail: unknown
+): string {
+  const errObj =
+    err && typeof err === 'object' ? (err as Record<string, unknown>) : null;
+  const message =
+    typeof errObj?.message === 'string' && errObj.message.trim()
+      ? errObj.message.trim()
+      : extractErrorMessage(err, 'Failed to download and apply update.');
+  const code =
+    errObj?.code !== undefined && errObj.code !== null && String(errObj.code).trim()
+      ? String(errObj.code).trim()
+      : 'none';
+
+  let serializedErr = '';
+  try {
+    serializedErr = JSON.stringify(err);
+  } catch {
+    serializedErr = String(err);
+  }
+  if ((!serializedErr || serializedErr === '{}') && err instanceof Error) {
+    try {
+      serializedErr = JSON.stringify(err, Object.getOwnPropertyNames(err));
+    } catch {
+      serializedErr = `${err.name}: ${err.message}`;
+    }
+  }
+
+  let failedDetailStr = '';
+  if (downloadFailedDetail !== null && downloadFailedDetail !== undefined) {
+    try {
+      failedDetailStr = ` | downloadFailed: ${JSON.stringify(downloadFailedDetail)}`;
+    } catch {
+      failedDetailStr = ` | downloadFailed: ${String(downloadFailedDetail)}`;
+    }
+  }
+
+  return `${message} | code: ${code} | raw: ${serializedErr}${failedDetailStr}`;
+}
 
 export const UpdateModal: React.FC = () => {
   const [open, setOpen] = useState(false);
@@ -92,6 +134,37 @@ export const UpdateModal: React.FC = () => {
 
     const previousStoredVersion = localStorage.getItem(OTA_VERSION_STORAGE_KEY);
     const downloadUrl = normalizeOtaBundleUrl(remoteData.url);
+
+    let capturedDownloadFailed: unknown = null;
+    const listenerHandles: PluginListenerHandle[] = [];
+
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const directHandle = await (
+          CapacitorUpdater.addListener as unknown as (
+            eventName: string,
+            cb: (event: unknown) => void
+          ) => Promise<PluginListenerHandle>
+        )('downloadFailed', (eventData) => {
+          capturedDownloadFailed = eventData;
+        });
+        if (directHandle) listenerHandles.push(directHandle);
+      } catch {
+        // Ignore if plugin runtime only supports updaterEvent
+      }
+
+      try {
+        const updaterHandle = await CapacitorUpdater.addListener('updaterEvent', (event) => {
+          if (event.type === 'downloadFailed') {
+            capturedDownloadFailed = event.data;
+          }
+        });
+        if (updaterHandle) listenerHandles.push(updaterHandle);
+      } catch {
+        // Ignore if unavailable
+      }
+    }
+
     try {
       const bundle = await CapacitorUpdater.download({
         url: downloadUrl,
@@ -106,10 +179,18 @@ export const UpdateModal: React.FC = () => {
       } else {
         localStorage.removeItem(OTA_VERSION_STORAGE_KEY);
       }
-      const detail = extractErrorMessage(err, 'Failed to download and apply update.');
-      setErrorMsg(`${detail} (${downloadUrl})`);
+      const fullError = formatFullErrorDetails(err, capturedDownloadFailed);
+      setErrorMsg(`${fullError} (${downloadUrl})`);
       setDownloading(false);
       setDownloadPercent(null);
+    } finally {
+      for (const handle of listenerHandles) {
+        try {
+          await handle.remove();
+        } catch {
+          // ignore cleanup errors
+        }
+      }
     }
   };
 
@@ -167,7 +248,7 @@ export const UpdateModal: React.FC = () => {
             className="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-red-600 dark:text-red-300"
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{errorMsg}</span>
+            <span className="break-all whitespace-pre-wrap">{errorMsg}</span>
           </div>
         )}
 

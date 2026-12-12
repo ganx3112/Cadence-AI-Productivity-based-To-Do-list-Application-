@@ -121,9 +121,19 @@ describe('UpdateModal OTA flow', () => {
     expect(localStorage.getItem(OTA_VERSION_STORAGE_KEY)).toBe('1.0.2');
   });
 
-  it('displays actual native error message alongside the URL when CapacitorUpdater.download fails', async () => {
+  it('displays actual native error message, code, JSON payload, downloadFailed event, and URL when download fails', async () => {
     vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true);
     localStorage.setItem(OTA_VERSION_STORAGE_KEY, '1.0.1');
+
+    let downloadFailedCb: ((event: unknown) => void) | null = null;
+    mockUpdater.addListener.mockImplementation(
+      (eventName: string, cb: (event: unknown) => void) => {
+        if (eventName === 'downloadFailed') {
+          downloadFailedCb = cb;
+        }
+        return Promise.resolve({ remove: vi.fn().mockResolvedValue(undefined) });
+      }
+    );
 
     mockHttpGet.mockResolvedValueOnce({
       status: 200,
@@ -134,7 +144,14 @@ describe('UpdateModal OTA flow', () => {
         url: OTA_BUNDLE_URL,
       },
     });
-    mockUpdater.download.mockRejectedValueOnce({ message: 'Failed to download bundle zip: HTTP 404' });
+    const nativeErr = {
+      message: 'Failed to download bundle zip: HTTP 404',
+      code: 'DOWNLOAD_ERR_404',
+    };
+    mockUpdater.download.mockImplementationOnce(async () => {
+      downloadFailedCb?.({ version: '1.0.2', reason: 'timeout_or_http' });
+      throw nativeErr;
+    });
 
     render(<UpdateModal />);
 
@@ -152,8 +169,12 @@ describe('UpdateModal OTA flow', () => {
     await waitFor(() => {
       const alert = screen.getByRole('alert');
       expect(alert).toHaveTextContent('Failed to download bundle zip: HTTP 404');
+      expect(alert).toHaveTextContent('DOWNLOAD_ERR_404');
+      expect(alert).toHaveTextContent(JSON.stringify(nativeErr));
+      expect(alert).toHaveTextContent('timeout_or_http');
       expect(alert).toHaveTextContent(OTA_BUNDLE_URL);
     });
+    expect(mockUpdater.addListener).toHaveBeenCalledWith('downloadFailed', expect.any(Function));
   });
 
   it('does not show update popup when localStorage already matches remote version', async () => {
