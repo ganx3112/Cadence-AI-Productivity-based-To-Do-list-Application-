@@ -34,7 +34,10 @@ import {
   UpdateModal,
 } from '../components/common/UpdateModal';
 import { SettingsView } from '../components/settings/SettingsView';
-import { isNewerVersion } from '../services/otaUpdater';
+import {
+  OTA_BUNDLE_URL,
+  isNewerVersion,
+} from '../services/otaUpdater';
 import { AppProvider } from '../store/useAppStore';
 
 describe('UpdateModal OTA flow', () => {
@@ -74,7 +77,7 @@ describe('UpdateModal OTA flow', () => {
       url: OTA_MANIFEST_URL,
       data: {
         version: '1.0.2',
-        url: 'https://github.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/releases/latest/download/dist.zip',
+        url: OTA_BUNDLE_URL,
       },
     });
 
@@ -102,7 +105,7 @@ describe('UpdateModal OTA flow', () => {
 
     await waitFor(() => {
       expect(mockUpdater.download).toHaveBeenCalledWith({
-        url: 'https://github.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/releases/download/latest/dist.zip',
+        url: OTA_BUNDLE_URL,
         version: '1.0.2',
       });
       expect(mockUpdater.set).toHaveBeenCalledWith({ id: 'bundle-2', version: '1.0.2' });
@@ -112,7 +115,7 @@ describe('UpdateModal OTA flow', () => {
     expect(localStorage.getItem(OTA_VERSION_STORAGE_KEY)).toBe('1.0.2');
   });
 
-  it('displays actual native error message when CapacitorUpdater.download fails', async () => {
+  it('displays actual native error message alongside the URL when CapacitorUpdater.download fails', async () => {
     vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true);
     localStorage.setItem(OTA_VERSION_STORAGE_KEY, '1.0.1');
 
@@ -122,7 +125,7 @@ describe('UpdateModal OTA flow', () => {
       url: OTA_MANIFEST_URL,
       data: {
         version: '1.0.2',
-        url: 'https://github.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/releases/download/latest/dist.zip',
+        url: OTA_BUNDLE_URL,
       },
     });
     mockUpdater.download.mockRejectedValueOnce({ message: 'Failed to download bundle zip: HTTP 404' });
@@ -141,9 +144,9 @@ describe('UpdateModal OTA flow', () => {
     fireEvent.click(screen.getByRole('button', { name: /Update Now/i }));
 
     await waitFor(() => {
-      expect(screen.getByRole('alert')).toHaveTextContent(
-        'Failed to download bundle zip: HTTP 404'
-      );
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent('Failed to download bundle zip: HTTP 404');
+      expect(alert).toHaveTextContent(OTA_BUNDLE_URL);
     });
   });
 
@@ -157,7 +160,7 @@ describe('UpdateModal OTA flow', () => {
       url: OTA_MANIFEST_URL,
       data: JSON.stringify({
         version: '1.0.2',
-        url: 'https://github.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/releases/latest/download/dist.zip',
+        url: OTA_BUNDLE_URL,
       }),
     });
 

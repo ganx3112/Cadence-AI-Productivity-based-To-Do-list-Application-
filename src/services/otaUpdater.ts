@@ -3,11 +3,17 @@ import { CapacitorUpdater } from '@capgo/capacitor-updater';
 
 export const OTA_VERSION_STORAGE_KEY = 'cadence_ota_version';
 export const DEFAULT_APP_VERSION = '1.0.0';
+export const OTA_BUNDLE_URL =
+  'https://raw.githubusercontent.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/ota-bundles/dist.zip';
 export const OTA_MANIFEST_URL =
-  'https://github.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/releases/download/latest/version.json';
+  'https://raw.githubusercontent.com/ganx3112/Cadence-AI-Productivity-based-To-Do-list-Application-/ota-bundles/version.json';
 
-export function normalizeReleaseDownloadUrl(rawUrl: string): string {
-  return rawUrl.trim().replace('/releases/latest/download/', '/releases/download/latest/');
+export function normalizeOtaBundleUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.includes('/releases/')) {
+    return OTA_BUNDLE_URL;
+  }
+  return trimmed;
 }
 
 export function extractErrorMessage(err: unknown, fallback: string): string {
@@ -21,6 +27,14 @@ export function extractErrorMessage(err: unknown, fallback: string): string {
   ) {
     const msg = (err as { message: string }).message.trim();
     if (msg) return msg;
+  }
+  if (typeof err === 'object' && err !== null) {
+    try {
+      const json = JSON.stringify(err);
+      if (json && json !== '{}') return json;
+    } catch {
+      // ignore serialization error
+    }
   }
   return fallback;
 }
@@ -177,7 +191,7 @@ export async function checkForOtaUpdate(): Promise<OtaCheckResult> {
     }
 
     const remoteVersion = normalizeVersion(parsed.version);
-    const url = normalizeReleaseDownloadUrl(parsed.url);
+    const url = normalizeOtaBundleUrl(parsed.url);
 
     if (isNewerVersion(remoteVersion, currentVersion)) {
       return {

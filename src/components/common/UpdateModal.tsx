@@ -5,7 +5,7 @@ import { AlertCircle, Download, Loader2, RefreshCw } from 'lucide-react';
 import {
   checkForOtaUpdate,
   extractErrorMessage,
-  normalizeReleaseDownloadUrl,
+  normalizeOtaBundleUrl,
   OTA_MANIFEST_URL,
   OTA_UPDATE_EVENT,
   OTA_VERSION_STORAGE_KEY,
@@ -91,9 +91,10 @@ export const UpdateModal: React.FC = () => {
     setErrorMsg(null);
 
     const previousStoredVersion = localStorage.getItem(OTA_VERSION_STORAGE_KEY);
+    const downloadUrl = normalizeOtaBundleUrl(remoteData.url);
     try {
       const bundle = await CapacitorUpdater.download({
-        url: normalizeReleaseDownloadUrl(remoteData.url),
+        url: downloadUrl,
         version: remoteData.version,
       });
       localStorage.setItem(OTA_VERSION_STORAGE_KEY, remoteData.version);
@@ -105,7 +106,8 @@ export const UpdateModal: React.FC = () => {
       } else {
         localStorage.removeItem(OTA_VERSION_STORAGE_KEY);
       }
-      setErrorMsg(extractErrorMessage(err, 'Failed to download and apply update.'));
+      const detail = extractErrorMessage(err, 'Failed to download and apply update.');
+      setErrorMsg(`${detail} (${downloadUrl})`);
       setDownloading(false);
       setDownloadPercent(null);
     }
